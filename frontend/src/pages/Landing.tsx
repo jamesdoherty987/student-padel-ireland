@@ -147,19 +147,33 @@ export default function Landing() {
       return
     }
 
+    // iOS/Safari autoplay needs muted + playsInline set in JS as well as attributes
+    el.defaultMuted = true
+    el.muted = true
+    el.playsInline = true
+    el.setAttribute('playsinline', '')
+    el.setAttribute('webkit-playsinline', '')
+
     const tryPlay = () => {
-      void el.play().catch(() => {
-        /* autoplay can fail; poster remains */
-      })
+      if (el.paused) {
+        void el.play().catch(() => {
+          /* autoplay can fail; poster remains */
+        })
+      }
     }
 
     el.addEventListener('loadeddata', tryPlay)
     el.addEventListener('canplay', tryPlay)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') tryPlay()
+    }
+    document.addEventListener('visibilitychange', onVis)
     tryPlay()
 
     return () => {
       el.removeEventListener('loadeddata', tryPlay)
       el.removeEventListener('canplay', tryPlay)
+      document.removeEventListener('visibilitychange', onVis)
     }
   }, [])
 
@@ -336,7 +350,7 @@ export default function Landing() {
               loop
               playsInline
               autoPlay
-              preload="metadata"
+              preload="auto"
             />
             <div className="lp-hero-scrim" />
           </div>
