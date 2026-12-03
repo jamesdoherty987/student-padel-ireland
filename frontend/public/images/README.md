@@ -8,9 +8,10 @@
 | `student-padel-ireland-logo.jpg` | JPEG copy of the official logo |
 | `student-padel-ireland-og.jpg` | Open Graph / Twitter - official logo only on green (1200×630) |
 | `og-default.jpg` | Same as OG image (legacy filename kept for caches) |
-| `heroes/hero-01.jpeg` … `hero-05.webp` | Rotating hero backgrounds |
+| `heroes/hero-poster.webp` | Hero video poster / reduced-motion fallback |
 | `gallery-1.jpg` | Feature video poster |
+| `../videos/hero.mp4` | Full-bleed hero background video |
 | `../videos/feature.mp4` | How-it-works feature video |
 
-Hero rotation: 01 → 05, crossfade every 3s.
+Hero background loops muted; poster shows until playback starts (and for reduced motion).
 Feature video plays muted when scrolled into view.

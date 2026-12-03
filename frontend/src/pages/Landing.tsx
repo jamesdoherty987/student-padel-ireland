@@ -14,7 +14,7 @@ import {
 import { FlipWords } from '../components/ui/FlipWords'
 import { InfiniteMovingCards } from '../components/ui/InfiniteMovingCards'
 import { LazyGlobe } from '../components/ui/LazyGlobe'
-import { HERO_ROTATION, LANDING_VIDEO } from '../data/landingImages'
+import { HERO_VIDEO, LANDING_VIDEO } from '../data/landingImages'
 import { setStatusBarForDarkScreen, setStatusBarForLightScreen } from '../native/statusBar'
 import './Landing.css'
 
@@ -66,7 +66,7 @@ function eventDay(iso: string) {
 export default function Landing() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
-  const [heroIndex, setHeroIndex] = useState(0)
+  const heroVideoRef = useRef<HTMLVideoElement>(null)
   const featureVideoRef = useRef<HTMLVideoElement>(null)
   const [videoPlaying, setVideoPlaying] = useState(false)
   const [videoMuted, setVideoMuted] = useState(true)
@@ -137,12 +137,30 @@ export default function Landing() {
   }, [menuOpen])
 
   useEffect(() => {
+    const el = heroVideoRef.current
+    if (!el) return
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduced || HERO_ROTATION.length < 2) return
-    const id = window.setInterval(() => {
-      setHeroIndex((i) => (i + 1) % HERO_ROTATION.length)
-    }, 3000)
-    return () => window.clearInterval(id)
+    if (reduced) {
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+      return
+    }
+
+    const tryPlay = () => {
+      void el.play().catch(() => {
+        /* autoplay can fail; poster remains */
+      })
+    }
+
+    el.addEventListener('loadeddata', tryPlay)
+    el.addEventListener('canplay', tryPlay)
+    tryPlay()
+
+    return () => {
+      el.removeEventListener('loadeddata', tryPlay)
+      el.removeEventListener('canplay', tryPlay)
+    }
   }, [])
 
   useEffect(() => {
@@ -301,17 +319,25 @@ export default function Landing() {
       <main id="top">
         <section className="lp-hero">
           <div className="lp-hero-media" aria-hidden>
-            {HERO_ROTATION.map((src, i) => (
-              <img
-                key={src}
-                src={src}
-                alt="Students playing padel in Ireland"
-                className={i === heroIndex ? 'is-active' : undefined}
-                loading={i === 0 ? 'eager' : 'lazy'}
-                fetchPriority={i === 0 ? 'high' : 'low'}
-                decoding={i === 0 ? 'sync' : 'async'}
-              />
-            ))}
+            <img
+              src={HERO_VIDEO.poster}
+              alt=""
+              className="lp-hero-poster"
+              loading="eager"
+              fetchPriority="high"
+              decoding="sync"
+            />
+            <video
+              ref={heroVideoRef}
+              className="lp-hero-video"
+              src={HERO_VIDEO.mp4}
+              poster={HERO_VIDEO.poster}
+              muted
+              loop
+              playsInline
+              autoPlay
+              preload="metadata"
+            />
             <div className="lp-hero-scrim" />
           </div>
           <div className="lp-hero-content">

@@ -2,20 +2,17 @@
  * Landing media in /public/images and /public/videos
  */
 export const LANDING_IMAGES = {
-  /** First frame / fallback */
-  hero: '/images/heroes/hero-03.webp',
+  /** First frame / fallback when hero video is unavailable */
+  hero: '/images/heroes/hero-poster.webp',
   /** Poster for feature video */
   feature: '/images/gallery-1.jpg',
 }
 
-/**
- * Rotating hero backgrounds - lightest first so LCP is not a 500KB+ image.
- * Heavier frames (hero-04/05) are omitted to keep mobile downloads smaller.
- */
-export const HERO_ROTATION = [
-  '/images/heroes/hero-03.webp',
-  '/images/heroes/hero-02.webp',
-] as const
+/** Full-bleed hero background video (muted, looping) */
+export const HERO_VIDEO = {
+  poster: '/images/heroes/hero-poster.webp',
+  mp4: '/videos/hero.mp4',
+}
 
 /** How-it-works feature video */
 export const LANDING_VIDEO = {
