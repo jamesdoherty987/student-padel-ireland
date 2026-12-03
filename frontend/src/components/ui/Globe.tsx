@@ -17,32 +17,36 @@ export function Globe({ className = '' }: GlobeProps) {
     if (!canvas || failed) return
 
     let phi = (-7.5 * Math.PI) / 180 + Math.PI
-    let width = canvas.offsetWidth || 280
     let raf = 0
     let last = performance.now()
     let globe: ReturnType<typeof createGlobe> | null = null
+    let ro: ResizeObserver | null = null
+
+    const measure = () => Math.max(canvas.offsetWidth || canvas.parentElement?.offsetWidth || 0, 200)
 
     try {
       const narrow = window.matchMedia('(max-width: 900px)').matches
-      const onResize = () => {
+      let width = measure()
+
+      const syncSize = () => {
         if (!globe) return
-        width = canvas.offsetWidth || 280
+        width = measure()
         globe.update({ width: width * 2, height: width * 2 })
       }
 
       globe = createGlobe(canvas, {
-        devicePixelRatio: Math.min(window.devicePixelRatio || 2, 2),
+        devicePixelRatio: Math.min(window.devicePixelRatio || 2, narrow ? 1.5 : 2),
         width: width * 2,
         height: width * 2,
         phi,
         theta: 0.28,
         dark: 1,
-        diffuse: 1.2,
-        mapSamples: narrow ? 6000 : 12000,
-        mapBrightness: 4.5,
-        baseColor: [0.04, 0.18, 0.14],
+        diffuse: 1.4,
+        mapSamples: narrow ? 5000 : 12000,
+        mapBrightness: 7,
+        baseColor: [0.12, 0.42, 0.32],
         markerColor: [0.78, 0.9, 0],
-        glowColor: [0.08, 0.28, 0.2],
+        glowColor: [0.2, 0.55, 0.4],
         markerElevation: 0,
         markers: [{ location: [53.3498, -6.2603], size: 0, id: 'ie' }],
       })
@@ -56,12 +60,19 @@ export function Globe({ className = '' }: GlobeProps) {
         raf = requestAnimationFrame(tick)
       }
 
-      window.addEventListener('resize', onResize)
+      window.addEventListener('resize', syncSize)
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(syncSize)
+        ro.observe(canvas)
+      }
+      // Layout may settle a frame after mount on mobile
+      requestAnimationFrame(syncSize)
       raf = requestAnimationFrame(tick)
 
       return () => {
         cancelAnimationFrame(raf)
-        window.removeEventListener('resize', onResize)
+        window.removeEventListener('resize', syncSize)
+        ro?.disconnect()
         try {
           globe?.destroy()
         } catch {
