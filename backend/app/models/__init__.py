@@ -55,6 +55,9 @@ class TournamentFormat(StrEnum):
     GROUP_KNOCKOUT = "GROUP_KNOCKOUT"
     ROUND_ROBIN = "ROUND_ROBIN"
     STRAIGHT_KNOCKOUT = "STRAIGHT_KNOCKOUT"
+    GROUP_STAGE = "GROUP_STAGE"
+    AMERICANO = "AMERICANO"
+    MEXICANO = "MEXICANO"
     SWISS = "SWISS"
 
 
@@ -197,6 +200,8 @@ class Tournament(Base, TimestampMixin):
     enable_plate: Mapped[bool] = mapped_column(Boolean, default=False)
     championship_size: Mapped[int] = mapped_column(Integer, default=16)
     plate_size: Mapped[int] = mapped_column(Integer, default=16)
+    # Americano / Mexicano: how many social rounds to schedule (Mexicano may grow round-by-round)
+    social_rounds: Mapped[int] = mapped_column(Integer, default=8)
     # SIMPLE (default) = pick winner + optional points; BEST_OF_3 = set scoring
     scoring_mode: Mapped[str] = mapped_column(String(20), default=ScoringMode.SIMPLE.value)
     # SIMPLE: first to this many points (win by 2 near the end). Ignored for BEST_OF_3.
@@ -364,6 +369,8 @@ class Team(Base, TimestampMixin):
     withdrawn_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # Organiser-set for draws: M = men, F = women, X = mixed / open. Null = unset.
     gender: Mapped[Optional[str]] = mapped_column(String(1))
+    # Ephemeral side for Americano/Mexicano matches (not a registered entry).
+    is_pairing: Mapped[bool] = mapped_column(Boolean, default=False)
 
     tournament: Mapped[Tournament] = relationship(back_populates="teams")
     university: Mapped[Optional[University]] = relationship()

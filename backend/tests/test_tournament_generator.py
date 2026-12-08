@@ -131,6 +131,61 @@ def test_unsupported_format_raises():
         generate_tournament(cfg)
 
 
+def test_straight_knockout_with_byes():
+    cfg = _config(6)
+    cfg.format = "STRAIGHT_KNOCKOUT"
+    result = generate_tournament(cfg)
+    assert result.bye_slots == 2
+    assert result.championship_size == 8
+    assert not result.groups
+    first = [m for m in result.matches if m.round == result.knockout_rounds[0]]
+    assert len(first) == 4
+    bye_matches = [
+        m
+        for m in first
+        if (m.team_a_placeholder or "").upper() == "BYE"
+        or (m.team_b_placeholder or "").upper() == "BYE"
+    ]
+    assert len(bye_matches) == 2
+
+
+def test_group_stage_has_no_knockout():
+    cfg = _config(8, group_size=4)
+    cfg.format = "GROUP_STAGE"
+    result = generate_tournament(cfg)
+    assert len(result.groups) == 2
+    assert all(m.stage == "GROUP" for m in result.matches)
+    assert not result.knockout_rounds
+
+
+def test_americano_rotating_sides():
+    cfg = _config(8, courts=2)
+    cfg.format = "AMERICANO"
+    cfg.social_rounds = 4
+    cfg.random_seed = 7
+    result = generate_tournament(cfg)
+    assert not result.groups
+    assert len(result.matches) == 8  # 2 courts * 4 rounds
+    for m in result.matches:
+        assert m.stage == "SOCIAL"
+        assert m.side_a_entry_ids and m.side_b_entry_ids
+        ids = set(m.side_a_entry_ids) | set(m.side_b_entry_ids)
+        assert len(ids) == 4
+
+
+def test_mexicano_round_one_only():
+    cfg = _config(8, courts=2)
+    cfg.format = "MEXICANO"
+    cfg.social_rounds = 6
+    result = generate_tournament(cfg)
+    assert len(result.matches) == 2
+    assert all(m.round == "ROUND_1" for m in result.matches)
+    # Seeded mexicano: top 4 on court 1 are 1+4 vs 2+3
+    first = result.matches[0]
+    assert first.side_a_entry_ids == ("t1", "t4")
+    assert first.side_b_entry_ids == ("t2", "t3")
+
+
 def test_too_few_teams_raises():
     with pytest.raises(ValueError, match="at least 2"):
         generate_tournament(_config(1))

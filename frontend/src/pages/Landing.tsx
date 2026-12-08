@@ -46,7 +46,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: 'How do I join a tournament?',
-    a: 'Open Tournaments, pick an official event, and register with your partner - or paste an invite code for a private event.',
+    a: 'Open Play, pick an official event, and register with your partner - or paste an invite code for a private event.',
   },
 
   {
@@ -300,7 +300,7 @@ export default function Landing() {
           </a>
           <nav className={`lp-nav ${menuOpen ? 'is-open' : ''}`}>
             <Link to="/tournaments" onClick={close}>
-              Tournaments
+              Play
             </Link>
             <Link to="/community" onClick={close}>
               Friends
@@ -570,7 +570,7 @@ export default function Landing() {
         <div className="lp-wrap lp-footer-row">
           <BrandLogo to="/" className="lp-footer-brand" size="sm" />
           <div className="lp-footer-links">
-            <Link to="/tournaments">Tournaments</Link>
+            <Link to="/tournaments">Play</Link>
             <Link to="/community">Friends</Link>
             <Link to="/rankings">Rankings</Link>
             <Link to="/privacy">Privacy</Link>

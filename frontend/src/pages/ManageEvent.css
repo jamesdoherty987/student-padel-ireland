@@ -17,7 +17,7 @@
   bottom: max(1.25rem, calc(1rem + env(safe-area-inset-bottom)));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 200;
+  z-index: 210;
   background: var(--court-deep);
   color: #fff;
   padding: 0.85rem 1.35rem;
@@ -2431,92 +2431,8 @@ html.native-app.has-native-tabs #org-score-desk {
   color: var(--muted);
 }
 
-/* ModalShell chrome lives in index.css so Admin / Create reuse the same stacking + layout */
-
-.tf-steps {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.4rem;
-  margin: 0 0 1.1rem;
-}
-
-.tf-step {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  min-height: 44px;
-  padding: 0.35rem 0.45rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface, #f6f7f5);
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: default;
-}
-
-.tf-step.is-done {
-  cursor: pointer;
-  color: var(--court-deep);
-  background: rgba(11, 61, 46, 0.06);
-}
-
-.tf-step.is-active {
-  color: var(--court-deep);
-  border-color: var(--court-deep);
-  background: #fff;
-  box-shadow: 0 0 0 1px var(--court-deep);
-}
-
-.tf-step-num {
-  display: inline-grid;
-  place-items: center;
-  width: 1.35rem;
-  height: 1.35rem;
-  border-radius: 999px;
-  background: rgba(11, 61, 46, 0.12);
-  font-size: 0.75rem;
-}
-
-.tf-step.is-active .tf-step-num,
-.tf-step.is-done .tf-step-num {
-  background: var(--court-deep);
-  color: #fff;
-}
-
-.tf-step-label {
-  white-space: nowrap;
-}
-
-.tf-step-summary {
-  margin: 0 0 0.85rem;
-  font-size: 0.9rem;
-}
-
-.tf-step-actions {
-  width: 100%;
-  justify-content: space-between;
-}
-
-.tf-create-review {
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
-}
-
-.tf-review-list {
-  margin: 0.5rem 0 0;
-  padding-left: 1.1rem;
-  color: var(--muted);
-  font-size: 0.9rem;
-  line-height: 1.45;
-}
-
-.tf-review-list strong {
-  color: var(--court-deep);
-}
+/* ModalShell chrome lives in index.css so Admin / Create reuse the same stacking + layout.
+   Tournament form step/review styles live in TournamentForm.css (loaded with the form). */
 
 .tf-draw-preview {
   margin-top: 1rem;

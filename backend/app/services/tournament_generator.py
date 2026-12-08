@@ -1,8 +1,8 @@
 """
 Configurable tournament generator.
 
-Supports GROUP_KNOCKOUT initially. Architecture is pluggable so ROUND_ROBIN,
-STRAIGHT_KNOCKOUT, SWISS, etc. can be added without rewriting callers.
+Supports GROUP_KNOCKOUT, GROUP_STAGE, ROUND_ROBIN, STRAIGHT_KNOCKOUT,
+AMERICANO, and MEXICANO. Architecture is pluggable for further formats.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ class GeneratedGroup:
 @dataclass
 class GeneratedMatch:
     round: str
-    stage: str  # GROUP | KNOCKOUT
+    stage: str  # GROUP | KNOCKOUT | PLATE | SOCIAL
     group_name: str | None
     team_a_id: str | None
     team_b_id: str | None
@@ -55,6 +55,9 @@ class GeneratedMatch:
     # Links for knockout progression (indices into knockout matches list)
     feeds_into_index: int | None = None
     feeds_into_slot: str | None = None  # A | B
+    # Social formats: pair two registered entry teams into each side at persist time
+    side_a_entry_ids: tuple[str, str] | None = None
+    side_b_entry_ids: tuple[str, str] | None = None
 
 
 @dataclass
@@ -69,6 +72,8 @@ class GeneratorConfig:
     enable_plate: bool = False
     championship_size: int = 16
     plate_size: int = 16
+    # Americano / Mexicano round count (Mexicano may only emit round 1 here)
+    social_rounds: int = 8
     # Optional: rest minutes between matches on same court
     court_buffer_minutes: int = 0
     # alphabetical | random | university_spread | manual
@@ -133,9 +138,11 @@ def preview_draw(
     enable_plate: bool = False,
     championship_size: int = 16,
     plate_size: int = 16,
+    social_rounds: int = 8,
+    courts: int = 4,
 ) -> dict:
     """Dry-run summary for the generate confirm UI (no DB / no team list needed)."""
-    fmt = format or "GROUP_KNOCKOUT"
+    fmt = (format or "GROUP_KNOCKOUT").upper()
     if team_count < 2:
         return {
             "ok": False,
@@ -164,13 +171,123 @@ def preview_draw(
             "enable_plate": False,
             "championship_size": 0,
             "plate_size": 0,
+            "social_rounds": 0,
             "total_matches": group_matches,
+        }
+
+    if fmt == "STRAIGHT_KNOCKOUT":
+        bracket_size = _next_power_of_two(team_count)
+        bye_slots = bracket_size - team_count
+        rounds = _knockout_round_names(bracket_size)
+        knockout_matches = bracket_size - 1
+        return {
+            "ok": True,
+            "format": fmt,
+            "team_count": team_count,
+            "group_count": 0,
+            "group_sizes": [],
+            "group_matches": 0,
+            "advance_per_group": 0,
+            "advance_adjusted": False,
+            "advancing": team_count,
+            "bracket_size": bracket_size,
+            "bye_slots": bye_slots,
+            "knockout_rounds": rounds,
+            "knockout_matches": knockout_matches,
+            "plate_rounds": [],
+            "plate_matches": 0,
+            "enable_plate": False,
+            "championship_size": bracket_size,
+            "plate_size": 0,
+            "social_rounds": 0,
+            "total_matches": knockout_matches,
+            "note": (
+                f"Single-elim bracket of {bracket_size}"
+                + (f" · {bye_slots} bye{'s' if bye_slots != 1 else ''}" if bye_slots else "")
+            ),
+        }
+
+    if fmt in ("AMERICANO", "MEXICANO"):
+        if team_count < 4:
+            return {
+                "ok": False,
+                "error": "Americano / Mexicano need at least 4 players",
+                "team_count": team_count,
+                "format": fmt,
+            }
+        rounds = max(1, social_rounds)
+        courts_n = max(1, courts)
+        per_round = min(team_count // 4, courts_n)
+        if per_round < 1:
+            return {
+                "ok": False,
+                "error": "Need at least 4 players and 1 court",
+                "team_count": team_count,
+                "format": fmt,
+            }
+        # Mexicano generates round 1 at draw time; later rounds are added as you go
+        scheduled_rounds = 1 if fmt == "MEXICANO" else rounds
+        total = per_round * scheduled_rounds
+        return {
+            "ok": True,
+            "format": fmt,
+            "team_count": team_count,
+            "group_count": 0,
+            "group_sizes": [],
+            "group_matches": total,
+            "advance_per_group": 0,
+            "advance_adjusted": False,
+            "advancing": 0,
+            "bracket_size": 0,
+            "bye_slots": 0,
+            "knockout_rounds": [],
+            "knockout_matches": 0,
+            "plate_rounds": [],
+            "plate_matches": 0,
+            "enable_plate": False,
+            "championship_size": 0,
+            "plate_size": 0,
+            "social_rounds": rounds,
+            "total_matches": total,
+            "note": (
+                f"{per_round} match{'es' if per_round != 1 else ''} per round · "
+                + (
+                    f"round 1 now, up to {rounds} rounds"
+                    if fmt == "MEXICANO"
+                    else f"{rounds} rounds"
+                )
+            ),
         }
 
     sizes = _balanced_group_sizes(team_count, group_size)
     group_matches = sum(s * (s - 1) // 2 for s in sizes)
 
-    if enable_plate:
+    if fmt == "GROUP_STAGE":
+        return {
+            "ok": True,
+            "format": fmt,
+            "team_count": team_count,
+            "group_count": len(sizes),
+            "group_sizes": sizes,
+            "group_matches": group_matches,
+            "advance_per_group": 0,
+            "advance_adjusted": False,
+            "advancing": 0,
+            "bracket_size": 0,
+            "bye_slots": 0,
+            "knockout_rounds": [],
+            "knockout_matches": 0,
+            "plate_rounds": [],
+            "plate_matches": 0,
+            "enable_plate": False,
+            "championship_size": 0,
+            "plate_size": 0,
+            "social_rounds": 0,
+            "total_matches": group_matches,
+            "note": "Group stage only — no knockout.",
+        }
+
+    if enable_plate and fmt == "GROUP_KNOCKOUT":
         champ = _next_power_of_two(max(2, championship_size))
         plate = _next_power_of_two(max(2, plate_size))
         needed = champ + plate
@@ -923,13 +1040,15 @@ class GroupKnockoutGenerator:
             raise ValueError("Need at least 1 court")
         if config.group_size < 2:
             raise ValueError("group_size must be >= 2")
-        if config.teams_advance_per_group < 1:
-            raise ValueError("teams_advance_per_group must be >= 1")
-        if config.teams_advance_per_group > config.group_size:
-            raise ValueError(
-                f"teams_advance_per_group ({config.teams_advance_per_group}) "
-                f"cannot exceed group_size ({config.group_size})"
-            )
+        groups_only = (config.format or "").upper() == "GROUP_STAGE"
+        if not groups_only:
+            if config.teams_advance_per_group < 1:
+                raise ValueError("teams_advance_per_group must be >= 1")
+            if config.teams_advance_per_group > config.group_size:
+                raise ValueError(
+                    f"teams_advance_per_group ({config.teams_advance_per_group}) "
+                    f"cannot exceed group_size ({config.group_size})"
+                )
         if config.match_duration_minutes < 1:
             raise ValueError("match_duration_minutes must be >= 1")
 
@@ -949,14 +1068,19 @@ class GroupKnockoutGenerator:
             raise ValueError("Could not form groups from the paid entries")
 
         min_group_size = min(len(g) for g in seeded_groups)
-        requested_advance = config.teams_advance_per_group
-        effective_advance = min(requested_advance, min_group_size)
-        advance_adjusted = effective_advance != requested_advance
-        if effective_advance < 1:
-            raise ValueError(
-                f"Cannot advance teams: smallest group has only {min_group_size} "
-                f"{'entry' if min_group_size == 1 else 'entries'}."
-            )
+        if groups_only:
+            requested_advance = 0
+            effective_advance = 0
+            advance_adjusted = False
+        else:
+            requested_advance = config.teams_advance_per_group
+            effective_advance = min(requested_advance, min_group_size)
+            advance_adjusted = effective_advance != requested_advance
+            if effective_advance < 1:
+                raise ValueError(
+                    f"Cannot advance teams: smallest group has only {min_group_size} "
+                    f"{'entry' if min_group_size == 1 else 'entries'}."
+                )
 
         result = GeneratedTournament(
             group_sizes=[len(g) for g in seeded_groups],
@@ -1019,6 +1143,10 @@ class GroupKnockoutGenerator:
         if group_matches:
             last = max((m.scheduled_start or config.start_time) for m in group_matches)
             last_group_end = last + timedelta(minutes=config.match_duration_minutes + 10)
+
+        # Groups only — no knockout
+        if groups_only:
+            return result
 
         # Championship + Plate dual brackets
         if config.enable_plate:
@@ -1200,31 +1328,368 @@ class RoundRobinGenerator:
         return result
 
 
+class StraightKnockoutGenerator:
+    """Single-elimination bracket seeded from the entry list (byes when needed)."""
+
+    def generate(self, config: GeneratorConfig) -> GeneratedTournament:
+        teams = [t for t in config.teams if t.id]
+        n = len(teams)
+        if n < 2:
+            raise ValueError("Need at least 2 teams for knockout")
+        if config.courts < 1:
+            raise ValueError("Need at least 1 court")
+
+        ordered = sorted(
+            teams,
+            key=lambda t: (
+                t.seed is None,
+                t.seed if t.seed is not None else 10**9,
+                (t.name or "").lower(),
+            ),
+        )
+        bracket_size = _next_power_of_two(n)
+        bye_slots = bracket_size - n
+        by_seed = {i + 1: ordered[i] for i in range(n)}
+        round_names = _knockout_round_names(bracket_size)
+        seed_order = _bracket_seed_order(bracket_size)
+
+        result = GeneratedTournament(
+            group_sizes=[],
+            advance_per_group=0,
+            advance_adjusted=False,
+            bye_slots=bye_slots,
+            championship_size=bracket_size,
+            knockout_rounds=round_names,
+        )
+
+        ko_matches: list[GeneratedMatch] = []
+        sort = 0
+        first_round_count = bracket_size // 2
+
+        for i in range(first_round_count):
+            sa = seed_order[i * 2]
+            sb = seed_order[i * 2 + 1]
+            team_a = by_seed.get(sa)
+            team_b = by_seed.get(sb)
+            ko_matches.append(
+                GeneratedMatch(
+                    round=round_names[0],
+                    stage="KNOCKOUT",
+                    group_name=None,
+                    team_a_id=team_a.id if team_a else None,
+                    team_b_id=team_b.id if team_b else None,
+                    team_a_placeholder=None if team_a else "BYE",
+                    team_b_placeholder=None if team_b else "BYE",
+                    court_number=None,
+                    scheduled_start=None,
+                    sort_order=sort,
+                )
+            )
+            sort += 1
+
+        prev_round_start = 0
+        prev_round_count = first_round_count
+        for rn in round_names[1:]:
+            this_count = prev_round_count // 2
+            this_start = len(ko_matches)
+            for i in range(this_count):
+                ko_matches.append(
+                    GeneratedMatch(
+                        round=rn,
+                        stage="KNOCKOUT",
+                        group_name=None,
+                        team_a_id=None,
+                        team_b_id=None,
+                        team_a_placeholder=f"Winner match {prev_round_start + i * 2 + 1}",
+                        team_b_placeholder=f"Winner match {prev_round_start + i * 2 + 2}",
+                        court_number=None,
+                        scheduled_start=None,
+                        sort_order=sort,
+                    )
+                )
+                feeder_a = prev_round_start + i * 2
+                feeder_b = prev_round_start + i * 2 + 1
+                ko_matches[feeder_a].feeds_into_index = this_start + i
+                ko_matches[feeder_a].feeds_into_slot = "A"
+                ko_matches[feeder_b].feeds_into_index = this_start + i
+                ko_matches[feeder_b].feeds_into_slot = "B"
+                sort += 1
+            prev_round_start = this_start
+            prev_round_count = this_count
+
+        # Schedule only matches that need to be played (skip pure BYE shells in timing)
+        playable = [
+            m
+            for m in ko_matches
+            if not (
+                ((m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id)
+                or ((m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id)
+            )
+            or (m.team_a_id and m.team_b_id)
+        ]
+        # Still schedule first-round byes' feeders after real first-round games
+        _schedule_knockout_rounds(
+            ko_matches,
+            config.courts,
+            config.start_time,
+            config.match_duration_minutes,
+            config.court_buffer_minutes,
+            lunch_break_start=config.lunch_break_start,
+            lunch_break_minutes=config.lunch_break_minutes,
+        )
+        # Clear schedule on pure bye first-round matches (auto-advanced at persist)
+        for m in ko_matches:
+            a_bye = (m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id
+            b_bye = (m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id
+            if (a_bye or b_bye) and m.round == round_names[0]:
+                m.scheduled_start = None
+                m.court_number = None
+        _ = playable  # reserved for future tighter scheduling
+        result.matches = ko_matches
+        return result
+
+
+def _social_pair_courts(
+    players: list[TeamRef],
+    *,
+    courts: int,
+    pair_mode: str,
+) -> list[tuple[tuple[TeamRef, TeamRef], tuple[TeamRef, TeamRef]]]:
+    """Split players into court matches of 4. pair_mode: 'adjacent' | 'mexicano'."""
+    max_playing = min(len(players), max(1, courts) * 4)
+    max_playing = (max_playing // 4) * 4
+    active = players[:max_playing]
+    out: list[tuple[tuple[TeamRef, TeamRef], tuple[TeamRef, TeamRef]]] = []
+    for i in range(0, len(active), 4):
+        g = active[i : i + 4]
+        if len(g) < 4:
+            break
+        if pair_mode == "mexicano":
+            # Ranked 1..4 in this court: 1+4 vs 2+3
+            a_pair = (g[0], g[3])
+            b_pair = (g[1], g[2])
+        elif pair_mode == "cross":
+            a_pair = (g[0], g[2])
+            b_pair = (g[1], g[3])
+        else:
+            a_pair = (g[0], g[1])
+            b_pair = (g[2], g[3])
+        out.append((a_pair, b_pair))
+    return out
+
+
+def _append_social_round(
+    *,
+    result: GeneratedTournament,
+    round_index: int,
+    pairings: list[tuple[tuple[TeamRef, TeamRef], tuple[TeamRef, TeamRef]]],
+    sort_start: int,
+) -> int:
+    sort = sort_start
+    round_name = f"ROUND_{round_index}"
+    for a_pair, b_pair in pairings:
+        ids = {a_pair[0].id, a_pair[1].id, b_pair[0].id, b_pair[1].id}
+        if len(ids) != 4:
+            raise ValueError(f"Invalid social pairing in {round_name}: repeated player")
+        result.matches.append(
+            GeneratedMatch(
+                round=round_name,
+                stage="SOCIAL",
+                group_name=None,
+                team_a_id=None,
+                team_b_id=None,
+                team_a_placeholder=None,
+                team_b_placeholder=None,
+                court_number=None,
+                scheduled_start=None,
+                sort_order=sort,
+                side_a_entry_ids=(a_pair[0].id, a_pair[1].id),
+                side_b_entry_ids=(b_pair[0].id, b_pair[1].id),
+            )
+        )
+        sort += 1
+    return sort
+
+
+class AmericanoGenerator:
+    """Individual players; partners rotate each round (all rounds generated upfront)."""
+
+    def generate(self, config: GeneratorConfig) -> GeneratedTournament:
+        teams = [t for t in config.teams if t.id]
+        n = len(teams)
+        if n < 4:
+            raise ValueError("Americano needs at least 4 players")
+        if config.courts < 1:
+            raise ValueError("Need at least 1 court")
+        rounds = max(1, int(config.social_rounds or 8))
+        rng = random.Random(config.random_seed if config.random_seed is not None else 42)
+        order = teams[:]
+        rng.shuffle(order)
+
+        result = GeneratedTournament(
+            group_sizes=[],
+            advance_per_group=0,
+            advance_adjusted=False,
+            bye_slots=0,
+        )
+        sort = 0
+        for r in range(rounds):
+            # Rotate the queue so sitting-out players (when n % 4 != 0) change
+            rotated = order[r % n :] + order[: r % n]
+            pair_mode = "adjacent" if r % 2 == 0 else "cross"
+            pairings = _social_pair_courts(rotated, courts=config.courts, pair_mode=pair_mode)
+            if not pairings:
+                raise ValueError("Not enough players/courts to form an Americano round")
+            sort = _append_social_round(
+                result=result,
+                round_index=r + 1,
+                pairings=pairings,
+                sort_start=sort,
+            )
+
+        _schedule_knockout_rounds(
+            result.matches,
+            config.courts,
+            config.start_time,
+            config.match_duration_minutes,
+            config.court_buffer_minutes,
+            lunch_break_start=config.lunch_break_start,
+            lunch_break_minutes=config.lunch_break_minutes,
+        )
+        return result
+
+
+class MexicanoGenerator:
+    """Individual players; round 1 by seed, later rounds added from live standings."""
+
+    def generate(self, config: GeneratorConfig) -> GeneratedTournament:
+        teams = [t for t in config.teams if t.id]
+        n = len(teams)
+        if n < 4:
+            raise ValueError("Mexicano needs at least 4 players")
+        if config.courts < 1:
+            raise ValueError("Need at least 1 court")
+
+        ordered = sorted(
+            teams,
+            key=lambda t: (
+                t.seed is None,
+                t.seed if t.seed is not None else 10**9,
+                (t.name or "").lower(),
+            ),
+        )
+        result = GeneratedTournament(
+            group_sizes=[],
+            advance_per_group=0,
+            advance_adjusted=False,
+            bye_slots=0,
+        )
+        pairings = _social_pair_courts(ordered, courts=config.courts, pair_mode="mexicano")
+        if not pairings:
+            raise ValueError("Not enough players/courts to form a Mexicano round")
+        _append_social_round(
+            result=result,
+            round_index=1,
+            pairings=pairings,
+            sort_start=0,
+        )
+        _schedule_on_courts(
+            result.matches,
+            config.courts,
+            config.start_time,
+            config.match_duration_minutes,
+            config.court_buffer_minutes,
+            lunch_break_start=config.lunch_break_start,
+            lunch_break_minutes=config.lunch_break_minutes,
+        )
+        return result
+
+
+def build_mexicano_next_round(
+    *,
+    ranked_teams: list[TeamRef],
+    courts: int,
+    round_index: int,
+    start_time: datetime,
+    match_duration_minutes: int,
+    court_buffer_minutes: int = 0,
+    lunch_break_start: datetime | None = None,
+    lunch_break_minutes: int = 0,
+    sort_start: int = 0,
+) -> GeneratedTournament:
+    """Build a single Mexicano round from current ranking (best → worst)."""
+    if len(ranked_teams) < 4:
+        raise ValueError("Mexicano needs at least 4 players for the next round")
+    if round_index < 2:
+        raise ValueError("Next Mexicano round must be 2+")
+    result = GeneratedTournament(group_sizes=[], advance_per_group=0)
+    pairings = _social_pair_courts(ranked_teams, courts=courts, pair_mode="mexicano")
+    if not pairings:
+        raise ValueError("Not enough players/courts for the next Mexicano round")
+    _append_social_round(
+        result=result,
+        round_index=round_index,
+        pairings=pairings,
+        sort_start=sort_start,
+    )
+    _schedule_on_courts(
+        result.matches,
+        courts,
+        start_time,
+        match_duration_minutes,
+        court_buffer_minutes,
+        lunch_break_start=lunch_break_start,
+        lunch_break_minutes=lunch_break_minutes,
+    )
+    return result
+
+
 GENERATORS: dict[str, FormatGenerator] = {
     "GROUP_KNOCKOUT": GroupKnockoutGenerator(),
+    "GROUP_STAGE": GroupKnockoutGenerator(),
     "ROUND_ROBIN": RoundRobinGenerator(),
+    "STRAIGHT_KNOCKOUT": StraightKnockoutGenerator(),
+    "AMERICANO": AmericanoGenerator(),
+    "MEXICANO": MexicanoGenerator(),
 }
 
 
 def generate_tournament(config: GeneratorConfig) -> GeneratedTournament:
-    fmt = config.format or "GROUP_KNOCKOUT"
+    fmt = (config.format or "GROUP_KNOCKOUT").upper()
     gen = GENERATORS.get(fmt)
     if gen is None:
-        raise ValueError(f"Unsupported format: {fmt}. Supported: {', '.join(GENERATORS)}")
+        raise ValueError(f"Unsupported format: {fmt}. Supported: {', '.join(sorted(GENERATORS))}")
+    # Keep format on config so GroupKnockoutGenerator can detect GROUP_STAGE
+    config.format = fmt
     result = gen.generate(config)
-    validate_generated(result, expected_team_ids={t.id for t in config.teams})
+    validate_generated(result, expected_team_ids={t.id for t in config.teams}, format=fmt)
     return result
 
 
-def validate_generated(result: GeneratedTournament, expected_team_ids: set[str]) -> None:
+def validate_generated(
+    result: GeneratedTournament,
+    expected_team_ids: set[str],
+    format: str = "GROUP_KNOCKOUT",
+) -> None:
     """Hard invariants - fail loudly rather than produce broken brackets."""
+    fmt = (format or "GROUP_KNOCKOUT").upper()
+    social = fmt in ("AMERICANO", "MEXICANO")
+    knockout_only = fmt == "STRAIGHT_KNOCKOUT"
+
     assigned = set()
     for g in result.groups:
         for tid in g.team_ids:
             if tid in assigned:
                 raise ValueError(f"Team {tid} assigned to multiple groups")
             assigned.add(tid)
-    if assigned != expected_team_ids:
+
+    if not knockout_only and not social:
+        if assigned != expected_team_ids:
+            missing = expected_team_ids - assigned
+            extra = assigned - expected_team_ids
+            raise ValueError(f"Group assignment mismatch. Missing={missing} Extra={extra}")
+    elif assigned and assigned != expected_team_ids:
+        # Social/KO may omit groups; if present they must still be exact
         missing = expected_team_ids - assigned
         extra = assigned - expected_team_ids
         raise ValueError(f"Group assignment mismatch. Missing={missing} Extra={extra}")
@@ -1237,15 +1702,24 @@ def validate_generated(result: GeneratedTournament, expected_team_ids: set[str])
                 raise ValueError(f"Group match missing teams: {m.round}")
             if m.team_a_id not in expected_team_ids or m.team_b_id not in expected_team_ids:
                 raise ValueError("Group match references unknown team")
+        if m.stage == "SOCIAL":
+            if not m.side_a_entry_ids or not m.side_b_entry_ids:
+                raise ValueError(f"Social match missing side pairings: {m.round}")
+            side_ids = set(m.side_a_entry_ids) | set(m.side_b_entry_ids)
+            if len(side_ids) != 4:
+                raise ValueError(f"Social match must have 4 distinct players: {m.round}")
+            if not side_ids <= expected_team_ids:
+                raise ValueError(f"Social match references unknown entry: {m.round}")
         if m.stage == "KNOCKOUT":
             a_bye = (m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id
             b_bye = (m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id
             if a_bye and b_bye:
                 raise ValueError(f"BYE vs BYE in {m.round}")
 
-    # Count team appearances in group stage - each pair once
-    from collections import Counter
+    if knockout_only or social:
+        return
 
+    # Count team appearances in group stage - each pair once
     appearances: Counter[str] = Counter()
     for m in result.matches:
         if m.stage == "GROUP":

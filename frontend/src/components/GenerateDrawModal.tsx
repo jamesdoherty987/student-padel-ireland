@@ -70,10 +70,17 @@ export default function GenerateDrawModal({
   onClose,
   onGenerate,
 }: Props) {
-  const isRoundRobin = format === 'ROUND_ROBIN'
+  const fmt = (format || 'GROUP_KNOCKOUT').toUpperCase()
+  const isRoundRobin = fmt === 'ROUND_ROBIN'
+  const skipGroupAssign =
+    isRoundRobin ||
+    fmt === 'STRAIGHT_KNOCKOUT' ||
+    fmt === 'AMERICANO' ||
+    fmt === 'MEXICANO'
   const preferredGroupSize = Math.max(2, groupSize || 4)
-  const entryLabel = isSingles ? 'player' : 'team'
-  const entryLabelPlural = isSingles ? 'players' : 'teams'
+  const entryLabel = isSingles || fmt === 'AMERICANO' || fmt === 'MEXICANO' ? 'player' : 'team'
+  const entryLabelPlural =
+    isSingles || fmt === 'AMERICANO' || fmt === 'MEXICANO' ? 'players' : 'teams'
 
   const [seedingMode, setSeedingMode] = useState<SeedingMode>('alphabetical')
   const [groups, setGroups] = useState<string[][]>([])
@@ -167,11 +174,33 @@ export default function GenerateDrawModal({
   const liveSizes = useMemo(() => filledGroups.map((g) => g.length), [filledGroups])
 
   const liveStats = useMemo(() => {
-    if (isRoundRobin) {
-      return liveDrawStats({
-        groupSizes: [paidTeams.length],
-        format: 'ROUND_ROBIN',
-      })
+    if (skipGroupAssign) {
+      if (drawPreview?.ok) {
+        return {
+          ok: true as const,
+          groupCount: drawPreview.groupCount,
+          groupSizes: drawPreview.groupSizes,
+          groupMatches: drawPreview.groupMatches,
+          advancePerGroup: drawPreview.advancePerGroup,
+          advanceAdjusted: drawPreview.advanceAdjusted,
+          requestedAdvance: drawPreview.requestedAdvance,
+          byeSlots: drawPreview.byeSlots,
+          knockoutRounds: drawPreview.knockoutRounds,
+          plateRounds: drawPreview.plateRounds,
+          enablePlate: drawPreview.enablePlate,
+          championshipSize: drawPreview.championshipSize,
+          plateSize: drawPreview.plateSize,
+          totalMatches: drawPreview.totalMatches,
+          note: drawPreview.note,
+        }
+      }
+      if (isRoundRobin) {
+        return liveDrawStats({
+          groupSizes: [paidTeams.length],
+          format: 'ROUND_ROBIN',
+        })
+      }
+      return null
     }
     if (!liveSizes.length) {
       return drawPreview?.ok
@@ -203,6 +232,7 @@ export default function GenerateDrawModal({
       plateSize,
     })
   }, [
+    skipGroupAssign,
     isRoundRobin,
     paidTeams.length,
     liveSizes,
@@ -214,7 +244,7 @@ export default function GenerateDrawModal({
     plateSize,
   ])
 
-  const assignmentError = isRoundRobin
+  const assignmentError = skipGroupAssign
     ? null
     : validateGroupAssignment(
         paidTeams.map((t) => t.id),
@@ -224,8 +254,15 @@ export default function GenerateDrawModal({
 
   const liveBlocked =
     liveStats && !liveStats.ok ? liveStats.error || 'Draw settings look invalid' : null
-  const blockedReason = generateBlockedReason || assignmentError || liveBlocked
-  const canSubmit = !blockedReason && !isPending && paidTeams.length >= 2
+  const minEntries = fmt === 'AMERICANO' || fmt === 'MEXICANO' ? 4 : 2
+  const blockedReason =
+    generateBlockedReason ||
+    assignmentError ||
+    liveBlocked ||
+    (paidTeams.length < minEntries
+      ? `Need at least ${minEntries} paid ${entryLabelPlural} to generate`
+      : null)
+  const canSubmit = !blockedReason && !isPending && paidTeams.length >= minEntries
 
   const moveTeam = (teamId: string, toGroup: number | 'unassigned') => {
     setUnassigned((prev) => {
@@ -350,15 +387,21 @@ export default function GenerateDrawModal({
       preventClose={isPending}
       onClose={onClose}
       subtitle={
-        isRoundRobin ? (
+        skipGroupAssign ? (
           <>
-            Builds fixtures from <strong>paid</strong> entries only so everyone plays everyone.
-            Registration will close.
+            Builds fixtures from <strong>paid</strong> entries only
+            {fmt === 'AMERICANO' || fmt === 'MEXICANO'
+              ? ' with rotating partners each round'
+              : fmt === 'STRAIGHT_KNOCKOUT'
+                ? ' into a knockout bracket'
+                : ' so everyone plays everyone'}
+            . Registration will close.
           </>
         ) : (
           <>
-            Builds groups, fixtures, and the knockout from <strong>paid</strong> entries only.
-            Choose a placement, then tweak groups below. Registration will close.
+            Builds groups and fixtures from <strong>paid</strong> entries only
+            {fmt === 'GROUP_STAGE' ? ' (no knockout)' : ', then the knockout'}. Choose a placement,
+            then tweak groups below. Registration will close.
           </>
         )
       }
@@ -375,8 +418,8 @@ export default function GenerateDrawModal({
               const paidSet = new Set(paidTeams.map((t) => t.id))
               const earlyIds = earlyTeamIds.filter((id) => paidSet.has(id))
               onGenerate({
-                seeding_mode: isRoundRobin ? 'alphabetical' : seedingMode,
-                manual_groups: isRoundRobin ? [paidTeams.map((t) => t.id)] : nonEmpty,
+                seeding_mode: skipGroupAssign ? 'alphabetical' : seedingMode,
+                manual_groups: skipGroupAssign ? [paidTeams.map((t) => t.id)] : nonEmpty,
                 random_seed: seedingMode === 'random' ? randomSeed : undefined,
                 prefer_early_team_ids: earlyIds.length ? earlyIds : undefined,
               })
@@ -441,7 +484,7 @@ export default function GenerateDrawModal({
         </p>
       )}
 
-      {!isRoundRobin && (
+      {!skipGroupAssign && (
         <div className="org-draw-seed">
           <div className="org-draw-seed-row">
             <label className="org-draw-seed-label" htmlFor="org-draw-seeding">
@@ -491,7 +534,7 @@ export default function GenerateDrawModal({
         </div>
       )}
 
-      {!isRoundRobin && (
+      {!skipGroupAssign && (
         <div className="org-draw-board">
           {unassigned.length > 0 && (
             <section className="org-draw-pool">
@@ -657,7 +700,16 @@ export default function GenerateDrawModal({
         </section>
       )}
 
-      {liveStats?.ok && !isRoundRobin && (
+      {liveStats?.ok && skipGroupAssign && liveStats.note ? (
+        <ul className="org-gen-list">
+          <li>{liveStats.note}</li>
+          {liveStats.knockoutRounds.length > 0 ? (
+            <li>{liveStats.knockoutRounds.map(knockoutRoundLabel).join(' → ')}</li>
+          ) : null}
+        </ul>
+      ) : null}
+
+      {liveStats?.ok && !skipGroupAssign && (
         <ul className="org-gen-list">
           {liveStats.enablePlate ? (
             <>
@@ -674,6 +726,8 @@ export default function GenerateDrawModal({
                   : ''}
               </li>
             </>
+          ) : fmt === 'GROUP_STAGE' || liveStats.advancePerGroup < 1 ? (
+            <li>{liveStats.note || 'Group stage only — no knockout'}</li>
           ) : (
             <>
               <li>

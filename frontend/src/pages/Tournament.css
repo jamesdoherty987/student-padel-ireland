@@ -138,6 +138,121 @@
   line-height: 1.4;
 }
 
+.play-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  margin: 0 0 1.35rem;
+}
+
+.play-hub-label {
+  margin: 0 0 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.play-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+}
+
+.play-action-btn {
+  min-height: 44px;
+  width: 100%;
+  justify-content: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.next-up-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem 1rem;
+  padding: 1rem 1.1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.next-up-card-body {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.next-up-card-body h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+  line-height: 1.25;
+  color: var(--court-deep);
+}
+
+.next-up-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.play-hub .section-head,
+.play-browse .section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.play-hub .section-head h2,
+.play-browse .section-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  color: var(--court-deep);
+}
+
+.play-event-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.play-event-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+.play-event-row-main strong {
+  font-size: 0.98rem;
+  color: var(--court-deep);
+  overflow-wrap: anywhere;
+}
+
+.tour-list--compact {
+  gap: 0.5rem;
+}
+
+@media (max-width: 520px) {
+  .play-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
 .tour-toolbar-inline {
   display: flex;
   flex-wrap: nowrap;

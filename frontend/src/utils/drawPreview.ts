@@ -77,14 +77,18 @@ export function previewDraw(opts: {
   enablePlate?: boolean
   championshipSize?: number
   plateSize?: number
+  socialRounds?: number
+  courts?: number
 }): DrawPreview {
   const teamCount = opts.teamCount
   const groupSize = opts.groupSize ?? 4
   const requestedAdvance = opts.teamsAdvancePerGroup ?? 2
-  const format = opts.format || 'GROUP_KNOCKOUT'
+  const format = (opts.format || 'GROUP_KNOCKOUT').toUpperCase()
   const enablePlate = !!opts.enablePlate
   const championshipSize = opts.championshipSize ?? 16
   const plateSize = opts.plateSize ?? 16
+  const socialRounds = opts.socialRounds ?? 8
+  const courts = Math.max(1, opts.courts ?? 4)
 
   const empty = (partial: Partial<DrawPreview>): DrawPreview => ({
     ok: false,
@@ -140,10 +144,105 @@ export function previewDraw(opts: {
     }
   }
 
+  if (format === 'STRAIGHT_KNOCKOUT') {
+    const bracketSize = nextPowerOfTwo(teamCount)
+    const byeSlots = bracketSize - teamCount
+    const rounds = knockoutRoundNames(bracketSize)
+    const knockoutMatches = bracketSize - 1
+    return {
+      ok: true,
+      format,
+      teamCount,
+      groupCount: 0,
+      groupSizes: [],
+      groupMatches: 0,
+      advancePerGroup: 0,
+      advanceAdjusted: false,
+      requestedAdvance: 0,
+      advancing: teamCount,
+      bracketSize,
+      byeSlots,
+      knockoutRounds: rounds,
+      knockoutMatches,
+      plateRounds: [],
+      plateMatches: 0,
+      enablePlate: false,
+      championshipSize: bracketSize,
+      plateSize: 0,
+      totalMatches: knockoutMatches,
+      note: `Single-elim of ${bracketSize}${byeSlots ? ` · ${byeSlots} bye${byeSlots === 1 ? '' : 's'}` : ''}`,
+    }
+  }
+
+  if (format === 'AMERICANO' || format === 'MEXICANO') {
+    if (teamCount < 4) {
+      return empty({ error: 'Americano / Mexicano need at least 4 players' })
+    }
+    const rounds = Math.max(1, socialRounds)
+    const perRound = Math.min(Math.floor(teamCount / 4), courts)
+    if (perRound < 1) {
+      return empty({ error: 'Need at least 4 players and 1 court' })
+    }
+    const scheduledRounds = format === 'MEXICANO' ? 1 : rounds
+    const total = perRound * scheduledRounds
+    return {
+      ok: true,
+      format,
+      teamCount,
+      groupCount: 0,
+      groupSizes: [],
+      groupMatches: total,
+      advancePerGroup: 0,
+      advanceAdjusted: false,
+      requestedAdvance: 0,
+      advancing: 0,
+      bracketSize: 0,
+      byeSlots: 0,
+      knockoutRounds: [],
+      knockoutMatches: 0,
+      plateRounds: [],
+      plateMatches: 0,
+      enablePlate: false,
+      championshipSize: 0,
+      plateSize: 0,
+      totalMatches: total,
+      note:
+        format === 'MEXICANO'
+          ? `${perRound} match${perRound === 1 ? '' : 'es'} in round 1 · up to ${rounds} rounds`
+          : `${perRound} match${perRound === 1 ? '' : 'es'} × ${rounds} rounds`,
+    }
+  }
+
   const groupSizes = balancedGroupSizes(teamCount, groupSize)
   const groupMatches = groupSizes.reduce((sum, s) => sum + (s * (s - 1)) / 2, 0)
 
-  if (enablePlate) {
+  if (format === 'GROUP_STAGE') {
+    return {
+      ok: true,
+      format,
+      teamCount,
+      groupCount: groupSizes.length,
+      groupSizes,
+      groupMatches,
+      advancePerGroup: 0,
+      advanceAdjusted: false,
+      requestedAdvance: 0,
+      advancing: 0,
+      bracketSize: 0,
+      byeSlots: 0,
+      knockoutRounds: [],
+      knockoutMatches: 0,
+      plateRounds: [],
+      plateMatches: 0,
+      enablePlate: false,
+      championshipSize: 0,
+      plateSize: 0,
+      totalMatches: groupMatches,
+      note: 'Group stage only — no knockout.',
+    }
+  }
+
+  if (enablePlate && format === 'GROUP_KNOCKOUT') {
     const champ = nextPowerOfTwo(Math.max(2, championshipSize))
     const plate = nextPowerOfTwo(Math.max(2, plateSize))
     const needed = champ + plate
@@ -301,6 +400,26 @@ export function liveDrawStats(opts: {
       championshipSize: 0,
       plateSize: 0,
       totalMatches: 0,
+    }
+  }
+
+  if ((format || '').toUpperCase() === 'GROUP_STAGE') {
+    return {
+      ok: true,
+      groupCount: groupSizes.length,
+      groupSizes,
+      groupMatches,
+      advancePerGroup: 0,
+      advanceAdjusted: false,
+      requestedAdvance: 0,
+      byeSlots: 0,
+      knockoutRounds: [],
+      plateRounds: [],
+      enablePlate: false,
+      championshipSize: 0,
+      plateSize: 0,
+      totalMatches: groupMatches,
+      note: 'Group stage only — no knockout.',
     }
   }
 

@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState, useCallback } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import NavBar from '../components/NavBar'
-import { HaveCodeButton } from '../components/JoinCodeModal'
 import { useAuth } from '../context/AuthContext'
 import { usePageSeo } from '../hooks/usePageSeo'
 import {
@@ -12,46 +11,37 @@ import {
   type Competition,
   type Friendship,
 } from '../services/api'
-import { looksLikeInviteCode, cleanInviteCode } from '../utils/inviteCode'
 import './Tournament.css'
 import './Community.css'
 
 export default function CommunityPage() {
   usePageSeo({
-    title: 'Friends on Student Padel Ireland',
+    title: 'Friends — Student Padel Ireland',
     description:
-      'Add friends and join tournaments with a code on Student Padel Ireland.',
+      'Add friends, accept requests, and invite them to events on Student Padel Ireland.',
     path: '/community',
   })
   const { user, loading: authLoading } = useAuth()
   const navigate = useNavigate()
-  const [params, setSearchParams] = useSearchParams()
+  const [params] = useSearchParams()
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const [friendsOpen, setFriendsOpen] = useState(false)
   const [friendsAutoOpened, setFriendsAutoOpened] = useState(false)
+  const [legacyOpen, setLegacyOpen] = useState(false)
   const [query, setQuery] = useState('')
 
-  const openJoin = params.get('join') === '1'
-  const codeFromSearch = looksLikeInviteCode(query) ? cleanInviteCode(query) : ''
-
-  const clearParam = useCallback(
-    (key: string) => {
-      if (!params.get(key)) return
-      const next = new URLSearchParams(params)
-      next.delete(key)
-      setSearchParams(next, { replace: true })
-    },
-    [params, setSearchParams],
-  )
-
-  const clearJoinParam = useCallback(() => clearParam('join'), [clearParam])
-
-  // Legacy open-play create links → tournament create
+  // Legacy open-play create links → Play create
   useEffect(() => {
     if (params.get('create') !== '1') return
     navigate('/tournaments?create=1', { replace: true })
+  }, [params, navigate])
+
+  // Legacy join param → Play join
+  useEffect(() => {
+    if (params.get('join') !== '1') return
+    navigate('/tournaments?join=1', { replace: true })
   }, [params, navigate])
 
   const compsQ = useQuery({
@@ -100,7 +90,6 @@ export default function CommunityPage() {
 
   const filteredComps = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (looksLikeInviteCode(query)) return []
     if (!q) return competitions
     return competitions.filter((c) =>
       `${c.name} ${c.created_by_name} ${c.invite_code || ''}`.toLowerCase().includes(q),
@@ -118,11 +107,15 @@ export default function CommunityPage() {
     })
   }, [accepted, myUniversity, meQ.data?.university_short, meQ.data?.university_name])
 
+  const noFriendsYet = accepted.length === 0 && outgoing.length === 0 && incoming.length === 0
+
   useEffect(() => {
-    if (friendsAutoOpened || incoming.length === 0) return
-    setFriendsOpen(true)
-    setFriendsAutoOpened(true)
-  }, [incoming.length, friendsAutoOpened])
+    if (friendsAutoOpened) return
+    if (incoming.length > 0 || noFriendsYet) {
+      setFriendsOpen(true)
+      setFriendsAutoOpened(true)
+    }
+  }, [incoming.length, noFriendsYet, friendsAutoOpened])
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['competitions'] })
@@ -155,6 +148,7 @@ export default function CommunityPage() {
     },
     onError: (e) => setError(apiErrorMessage(e)),
   })
+
   useEffect(() => {
     const code = params.get('code')
     if (code && code.trim().length >= 6) {
@@ -180,17 +174,10 @@ export default function CommunityPage() {
       <div className="app-shell">
         <NavBar />
         <main className="page">
-          <div className="page-header-row page-header-row--inline">
-            <h1 className="page-title">Friends</h1>
-            <HaveCodeButton
-              className="btn btn-ghost btn-sm"
-              autoOpen={openJoin}
-              onAutoOpened={clearJoinParam}
-            >
-              Code
-            </HaveCodeButton>
-          </div>
-          <p className="page-sub page-sub-tight">Add friends and join tournaments with a code</p>
+          <h1 className="page-title">Friends</h1>
+          <p className="page-sub page-sub-tight">
+            Add people, accept requests, invite them to events
+          </p>
 
           <ol className="community-guest-steps">
             <li>
@@ -198,12 +185,12 @@ export default function CommunityPage() {
               <span>Find teammates and see them on rankings.</span>
             </li>
             <li>
-              <strong>Join with a code</strong>
-              <span>Tap Code to paste a tournament invite.</span>
+              <strong>Track requests</strong>
+              <span>Accept or decline when someone wants to connect.</span>
             </li>
             <li>
-              <strong>Play and climb</strong>
-              <span>Confirmed results update Ireland rankings.</span>
+              <strong>Play together</strong>
+              <span>Invite friends from Play with a code or event link.</span>
             </li>
           </ol>
           <div className="community-guest-actions">
@@ -214,7 +201,7 @@ export default function CommunityPage() {
               Log in
             </Link>
             <Link to="/tournaments" className="btn btn-ghost">
-              Browse tournaments
+              Go to Play
             </Link>
           </div>
         </main>
@@ -228,32 +215,22 @@ export default function CommunityPage() {
       <main className="page">
         <div className="page-header-row page-header-row--inline">
           <h1 className="page-title">Friends</h1>
-          <div className="header-actions header-actions--tour">
-            <HaveCodeButton
-              className="btn btn-ghost btn-sm"
-              autoOpen={openJoin}
-              onAutoOpened={clearJoinParam}
-              initialCode={codeFromSearch}
-            >
-              Code
-            </HaveCodeButton>
-          </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setFriendsOpen((v) => !v)}
+          >
+            {friendsOpen ? 'Hide search' : 'Add friends'}
+          </button>
         </div>
-        <p className="page-sub page-sub-tight">Add friends and join tournaments with a code</p>
+        <p className="page-sub page-sub-tight">
+          Add people, accept requests, invite them to events
+        </p>
 
         {error && (
           <p className="form-error" role="alert">
             {error}
           </p>
-        )}
-
-        {codeFromSearch && (
-          <div className="play-empty" style={{ marginBottom: 16 }}>
-            <p>That looks like an invite code - join it below.</p>
-            <HaveCodeButton className="btn btn-primary btn-sm" initialCode={codeFromSearch}>
-              Join with this code
-            </HaveCodeButton>
-          </div>
         )}
 
         {friendsQ.isLoading && (
@@ -274,143 +251,188 @@ export default function CommunityPage() {
           </div>
         )}
 
-        <section className="community-section community-section-friends">
-          <div className="section-head">
-            <h2>
-              Friends
-              {incoming.length > 0 ? <span className="count-pill">{incoming.length}</span> : null}
-            </h2>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setFriendsOpen((v) => !v)}
-            >
-              {friendsOpen ? 'Hide' : 'Add friends'}
-            </button>
-          </div>
+        {!friendsQ.isLoading && !friendsQ.isError && (
+          <>
+            {incoming.length > 0 && (
+              <section className="community-section" aria-label="Friend requests">
+                <div className="section-head">
+                  <h2>
+                    Requests
+                    <span className="count-pill">{incoming.length}</span>
+                  </h2>
+                </div>
+                <div className="friend-list">
+                  {incoming.map((f) => (
+                    <FriendRow
+                      key={f.id}
+                      f={f}
+                      actions={[
+                        {
+                          label:
+                            acceptMut.isPending && acceptMut.variables === f.id
+                              ? 'Accepting…'
+                              : 'Accept',
+                          dark: true,
+                          disabled: acceptMut.isPending || removeMut.isPending,
+                          onClick: () => acceptMut.mutate(f.id),
+                        },
+                        {
+                          label:
+                            removeMut.isPending && removeMut.variables === f.id
+                              ? 'Declining…'
+                              : 'Decline',
+                          disabled: acceptMut.isPending || removeMut.isPending,
+                          onClick: () => removeMut.mutate(f.id),
+                        },
+                      ]}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
 
-          {incoming.length > 0 && (
-            <div className="friend-list" style={{ marginBottom: 16 }}>
-              {incoming.map((f) => (
-                <FriendRow
-                  key={f.id}
-                  f={f}
-                  actions={[
-                    {
-                      label:
-                        acceptMut.isPending && acceptMut.variables === f.id ? 'Accepting…' : 'Accept',
-                      dark: true,
-                      disabled: acceptMut.isPending || removeMut.isPending,
-                      onClick: () => acceptMut.mutate(f.id),
-                    },
-                    {
-                      label:
-                        removeMut.isPending && removeMut.variables === f.id ? 'Declining…' : 'Decline',
-                      disabled: acceptMut.isPending || removeMut.isPending,
-                      onClick: () => removeMut.mutate(f.id),
-                    },
-                  ]}
-                />
-              ))}
-            </div>
-          )}
-
-          {friendsOpen && (
-            <div className="community-panel">
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="player-search">
-                  Search by name
-                </label>
-                <input
-                  id="player-search"
-                  className="form-input"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Type a name"
-                  autoFocus
-                />
-              </div>
-              {search.trim().length >= 2 && (
-                <div className="friend-list" style={{ marginTop: 12 }}>
-                  {(searchQ.data || []).map((p) => (
-                    <div key={p.id} className="friend-row">
-                      <div className="friend-row-main">
-                        <span className="avatar">{initials(p.full_name)}</span>
-                        <div>
-                          <strong>
-                            <Link to={`/players/${p.id}`}>{p.full_name}</Link>
-                          </strong>
-                          <div className="rank-meta">
-                            {p.university_short || '-'} · rating {p.points}
-                            {p.friendship_status ? ` · ${friendStatusLabel(p.friendship_status)}` : ''}
+            {friendsOpen && (
+              <section className="community-section" aria-label="Add friends">
+                <div className="section-head">
+                  <h2>Add friends</h2>
+                </div>
+                <div className="community-panel">
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" htmlFor="player-search">
+                      Search by name
+                    </label>
+                    <input
+                      id="player-search"
+                      className="form-input"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Type a name"
+                      autoFocus
+                    />
+                  </div>
+                  {search.trim().length >= 2 && (
+                    <div className="friend-list" style={{ marginTop: 12 }}>
+                      {(searchQ.data || []).map((p) => (
+                        <div key={p.id} className="friend-row">
+                          <div className="friend-row-main">
+                            <span className="avatar">{initials(p.full_name)}</span>
+                            <div>
+                              <strong>
+                                <Link to={`/players/${p.id}`}>{p.full_name}</Link>
+                              </strong>
+                              <div className="rank-meta">
+                                {p.university_short || '-'} · rating {p.points}
+                                {p.friendship_status
+                                  ? ` · ${friendStatusLabel(p.friendship_status)}`
+                                  : ''}
+                              </div>
+                            </div>
                           </div>
+                          {!p.friendship_status && (
+                            <button
+                              type="button"
+                              className="btn btn-dark btn-sm"
+                              disabled={requestMut.isPending && requestMut.variables === p.id}
+                              onClick={() => requestMut.mutate(p.id)}
+                            >
+                              {requestMut.isPending && requestMut.variables === p.id
+                                ? 'Sending…'
+                                : 'Add'}
+                            </button>
+                          )}
+                          {p.friendship_status === 'pending_in' && (
+                            <button
+                              type="button"
+                              className="btn btn-dark btn-sm"
+                              disabled={acceptMut.isPending}
+                              onClick={() => {
+                                const fr = incoming.find((f) => f.user_id === p.id)
+                                if (fr) acceptMut.mutate(fr.id)
+                              }}
+                            >
+                              {acceptMut.isPending ? 'Accepting…' : 'Accept'}
+                            </button>
+                          )}
                         </div>
-                      </div>
-                      {!p.friendship_status && (
-                        <button
-                          type="button"
-                          className="btn btn-dark btn-sm"
-                          disabled={requestMut.isPending && requestMut.variables === p.id}
-                          onClick={() => requestMut.mutate(p.id)}
-                        >
-                          {requestMut.isPending && requestMut.variables === p.id ? 'Sending…' : 'Add'}
-                        </button>
-                      )}
-                      {p.friendship_status === 'pending_in' && (
-                        <button
-                          type="button"
-                          className="btn btn-dark btn-sm"
-                          disabled={acceptMut.isPending}
-                          onClick={() => {
-                            const fr = incoming.find((f) => f.user_id === p.id)
-                            if (fr) acceptMut.mutate(fr.id)
-                          }}
-                        >
-                          {acceptMut.isPending ? 'Accepting…' : 'Accept'}
-                        </button>
+                      ))}
+                      {!searchQ.isLoading && (searchQ.data || []).length === 0 && (
+                        <p className="muted-note">No one found with that name.</p>
                       )}
                     </div>
-                  ))}
-                  {!searchQ.isLoading && (searchQ.data || []).length === 0 && (
-                    <p className="muted-note">No one found with that name.</p>
                   )}
                 </div>
-              )}
-            </div>
-          )}
-
-          <div className="friend-list" style={{ marginTop: friendsOpen ? 12 : 0 }}>
-            {accepted.map((f) => (
-              <FriendRow
-                key={f.id}
-                f={f}
-                actions={[
-                  {
-                    label: removeMut.isPending && removeMut.variables === f.id ? 'Removing…' : 'Remove',
-                    disabled: removeMut.isPending && removeMut.variables === f.id,
-                    onClick: () => removeMut.mutate(f.id),
-                  },
-                ]}
-              />
-            ))}
-            {outgoing.map((f) => (
-              <FriendRow
-                key={f.id}
-                f={f}
-                actions={[
-                  {
-                    label: removeMut.isPending && removeMut.variables === f.id ? 'Cancelling…' : 'Cancel',
-                    disabled: removeMut.isPending && removeMut.variables === f.id,
-                    onClick: () => removeMut.mutate(f.id),
-                  },
-                ]}
-              />
-            ))}
-            {accepted.length === 0 && outgoing.length === 0 && incoming.length === 0 && (
-              <p className="muted-note">Add friends to invite them to tournaments and filter rankings.</p>
+              </section>
             )}
-          </div>
-        </section>
+
+            <section className="community-section community-section-friends">
+              <div className="section-head">
+                <h2>Your friends</h2>
+                {accepted.length > 0 && (
+                  <Link to="/rankings?scope=friends" className="btn btn-ghost btn-sm">
+                    Rankings
+                  </Link>
+                )}
+              </div>
+
+              {(accepted.length > 0 || outgoing.length > 0) && (
+                <div className="friend-list">
+                  {accepted.map((f) => (
+                    <FriendRow
+                      key={f.id}
+                      f={f}
+                      actions={[
+                        {
+                          label:
+                            removeMut.isPending && removeMut.variables === f.id
+                              ? 'Removing…'
+                              : 'Remove',
+                          disabled: removeMut.isPending && removeMut.variables === f.id,
+                          onClick: () => removeMut.mutate(f.id),
+                        },
+                      ]}
+                    />
+                  ))}
+                  {outgoing.map((f) => (
+                    <FriendRow
+                      key={f.id}
+                      f={f}
+                      actions={[
+                        {
+                          label:
+                            removeMut.isPending && removeMut.variables === f.id
+                              ? 'Cancelling…'
+                              : 'Cancel',
+                          disabled: removeMut.isPending && removeMut.variables === f.id,
+                          onClick: () => removeMut.mutate(f.id),
+                        },
+                      ]}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {noFriendsYet && (
+                <div className="empty-state">
+                  <p>No friends yet. Add people to invite them to events and filter rankings.</p>
+                  <div className="header-actions">
+                    {!friendsOpen && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => setFriendsOpen(true)}
+                      >
+                        Add friends
+                      </button>
+                    )}
+                    <Link to="/rankings?scope=friends" className="btn btn-ghost btn-sm">
+                      Friends rankings
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        )}
 
         {myUniversity && (
           <section className="community-section">
@@ -436,60 +458,59 @@ export default function CommunityPage() {
           </section>
         )}
 
-        {compsQ.isLoading && (
-          <div className="skeleton" style={{ height: 80, marginTop: 8 }} />
-        )}
-
-        {compsQ.isError && (
-          <div className="empty-state" style={{ marginTop: 12 }}>
-            <p>Could not load earlier groups.</p>
+        {!compsQ.isLoading && !compsQ.isError && competitions.length > 0 && (
+          <section className="community-section community-section-legacy">
             <button
               type="button"
-              className="btn btn-ghost"
-              style={{ marginTop: 12 }}
-              onClick={() => void compsQ.refetch()}
+              className="legacy-groups-toggle"
+              aria-expanded={legacyOpen}
+              onClick={() => setLegacyOpen((v) => !v)}
             >
-              Retry
+              <span>
+                Earlier groups
+                <span className="count-pill">{competitions.length}</span>
+              </span>
+              <span className="muted-note">{legacyOpen ? 'Hide' : 'Show'}</span>
             </button>
-          </div>
-        )}
+            {legacyOpen && (
+              <>
+                <p className="muted-note" style={{ marginBottom: 12 }}>
+                  New events live on Play. These older friend groups still work if you need them.
+                </p>
 
-        {!compsQ.isLoading && !compsQ.isError && competitions.length > 0 && (
-          <section className="community-section">
-            <div className="section-head">
-              <h2>Earlier groups</h2>
-            </div>
-            <p className="muted-note" style={{ marginBottom: 12 }}>
-              New events use tournaments. These older friend groups still work if you need them.
-            </p>
-
-            {competitions.length > 2 && (
-              <input
-                className="form-input"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search groups"
-                aria-label="Search groups"
-                style={{ marginBottom: 12 }}
-              />
-            )}
-
-            {filteredComps.length > 0 ? (
-              <div className="tour-list">
-                {filteredComps.map((c) => (
-                  <CompCard key={c.id} c={c} />
-                ))}
-              </div>
-            ) : (
-              <div className="play-empty">
-                <p>{query.trim() ? 'No groups match that search.' : 'No groups to show.'}</p>
-                {query.trim() && (
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setQuery('')}>
-                    Clear search
-                  </button>
+                {competitions.length > 2 && (
+                  <input
+                    className="form-input"
+                    type="search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search groups"
+                    aria-label="Search groups"
+                    style={{ marginBottom: 12 }}
+                  />
                 )}
-              </div>
+
+                {filteredComps.length > 0 ? (
+                  <div className="tour-list">
+                    {filteredComps.map((c) => (
+                      <CompCard key={c.id} c={c} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="play-empty">
+                    <p>{query.trim() ? 'No groups match that search.' : 'No groups to show.'}</p>
+                    {query.trim() && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setQuery('')}
+                      >
+                        Clear search
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -588,4 +609,3 @@ function labelCompStatus(s: string) {
   if (s === 'CANCELLED') return 'Cancelled'
   return s.charAt(0) + s.slice(1).toLowerCase()
 }
-

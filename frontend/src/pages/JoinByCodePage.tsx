@@ -67,7 +67,9 @@ export default function JoinByCodePage() {
       <NavBar />
       <main className="page join-any-page">
         <BackButton fallbackTo="/tournaments" />
-        <h1 className="page-title">Joining…</h1>
+        <h1 className="page-title">
+          {autoError ? 'Code not found' : clean.length < 6 ? 'Incomplete code' : 'Joining…'}
+        </h1>
         <p className="page-sub">Code {clean || '-'}</p>
 
         {clean.length >= 6 && !autoError && autoStatus && <p className="muted-note">{autoStatus}</p>}

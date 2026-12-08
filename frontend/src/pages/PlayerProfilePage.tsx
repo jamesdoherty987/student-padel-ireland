@@ -446,7 +446,7 @@ export default function PlayerProfilePage() {
                   <p className="profile-uni">
                     {player.university_short || player.university_name || 'Student padel'}
                   </p>
-                  {isOwn && <span className="profile-you-tag">Your profile</span>}
+                  {isOwn && <span className="profile-you-tag">You</span>}
                   {user && !isOwn && (
                     <button
                       type="button"

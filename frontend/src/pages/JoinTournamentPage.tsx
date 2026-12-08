@@ -345,10 +345,8 @@ function ConfirmPayOnlineButton({
       </button>
       {coversBothPlayers ? (
         <p className="pay-online-hint">Pays for you and your friend - they aren’t charged separately</p>
-      ) : feeHint ? (
-        <p className="pay-online-hint">{feeHint}</p>
       ) : null}
-      {coversBothPlayers && feeHint ? <p className="pay-online-hint">{feeHint}</p> : null}
+      {feeHint ? <p className="pay-online-hint">{feeHint}</p> : null}
       {err && <p className="auth-error">{err}</p>}
     </div>
   )
@@ -1811,35 +1809,42 @@ export default function JoinTournamentPage() {
                 </>
               ) : partnerMode === 'email' || needsPartner ? (
                 <>
-                  <input
-                    id="join-partner-name"
-                    className="form-input"
-                    aria-label="Partner name"
-                    name="partner-name"
-                    value={form.partner_name}
-                    onChange={(e) => setForm({ ...form, partner_name: e.target.value })}
-                    placeholder="Partner’s full name"
-                    autoComplete="name"
-                    autoCapitalize="words"
-                    enterKeyHint="next"
-                    style={{ marginBottom: 8 }}
-                  />
-                  <input
-                    id="join-partner-email"
-                    className="form-input"
-                    type="email"
-                    aria-label="Partner email"
-                    name="partner-email"
-                    value={form.partner_email}
-                    onChange={(e) => setForm({ ...form, partner_email: e.target.value })}
-                    placeholder="Partner’s email"
-                    autoComplete="email"
-                    inputMode="email"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    enterKeyHint="next"
-                  />
+                  <div className="form-group" style={{ marginBottom: '0.65rem' }}>
+                    <label className="form-label" htmlFor="join-partner-name">
+                      Partner’s full name
+                    </label>
+                    <input
+                      id="join-partner-name"
+                      className="form-input"
+                      name="partner-name"
+                      value={form.partner_name}
+                      onChange={(e) => setForm({ ...form, partner_name: e.target.value })}
+                      placeholder="e.g. Alex Murphy"
+                      autoComplete="name"
+                      autoCapitalize="words"
+                      enterKeyHint="next"
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="join-partner-email">
+                      Partner’s email
+                    </label>
+                    <input
+                      id="join-partner-email"
+                      className="form-input"
+                      type="email"
+                      name="partner-email"
+                      value={form.partner_email}
+                      onChange={(e) => setForm({ ...form, partner_email: e.target.value })}
+                      placeholder="alex@email.com"
+                      autoComplete="email"
+                      inputMode="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      enterKeyHint="next"
+                    />
+                  </div>
                   <p className="muted-note">
                     We invite them by email. If they’re new, they create an account with that
                     address. They won’t be charged - you pay for both.

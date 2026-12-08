@@ -29,11 +29,68 @@ const FILTERS = [
 
 type FilterId = (typeof FILTERS)[number]['id']
 
+type HubEvent = {
+  key: string
+  name: string
+  href: string
+  liveHref: string
+  manageHref: string
+  status: string
+  soldOut: boolean
+  official: boolean
+  entered: boolean
+  owned: boolean
+  line: string
+  meta: string
+  sortDate: string
+}
+
+function eventCta(e: HubEvent): { to: string; label: string } {
+  if (e.status === 'LIVE' && e.entered) return { to: e.liveHref, label: 'Play' }
+  if (e.status === 'LIVE' && e.owned) return { to: e.manageHref, label: 'Manage' }
+  if (e.owned && (e.status === 'DRAFT' || e.status === 'REGISTRATION_OPEN' || e.status === 'REGISTRATION_CLOSED' || e.status === 'LIVE')) {
+    return { to: e.manageHref, label: 'Manage' }
+  }
+  if (e.entered) return { to: e.href, label: e.status === 'LIVE' ? 'Play' : 'View' }
+  return { to: e.href, label: 'View' }
+}
+
+function TourCard({ e }: { e: HubEvent }) {
+  return (
+    <Link to={e.href} className="tour-card-link">
+      <article
+        className={`tour-card tour-card--simple${e.entered ? ' tour-card--entered' : ''}${
+          !e.official ? ' tour-card--private' : ''
+        }`}
+      >
+        <h2>{e.name}</h2>
+        <p className="tour-card-kind">
+          {e.entered ? (
+            <span className="tour-card-in">You’re in</span>
+          ) : e.owned ? (
+            <span className="tour-card-in">Hosting</span>
+          ) : null}
+          {e.entered || e.owned ? <span aria-hidden> · </span> : null}
+          <span className={e.official ? undefined : 'tour-card-private-label'}>
+            {e.official ? 'Official' : 'Private'}
+          </span>
+          <span aria-hidden> · </span>
+          <span className={e.soldOut ? 'tour-card-sold-out' : undefined}>
+            {listingStatusLabel(e.status, { soldOut: e.soldOut })}
+          </span>
+        </p>
+        <p className="tour-card-line">{e.line}</p>
+        <p className="tour-card-meta">{e.meta}</p>
+      </article>
+    </Link>
+  )
+}
+
 export default function TournamentsPage() {
   usePageSeo({
-    title: 'Student Padel Tournaments in Ireland',
+    title: 'Play — Student Padel Ireland',
     description:
-      'Browse official student padel tournaments across Ireland, or host a private event for friends.',
+      'Join with a code, host a private event, or continue a live tournament on Student Padel Ireland.',
     path: '/tournaments',
   })
   const { user } = useAuth()
@@ -128,7 +185,7 @@ export default function TournamentsPage() {
     queryFn: async () => (await tournamentApi.list()).data,
   })
 
-  const events = useMemo(() => {
+  const events = useMemo((): HubEvent[] => {
     const list = tournaments
       .filter((t) => {
         if (t.status !== 'DRAFT') return true
@@ -142,6 +199,8 @@ export default function TournamentsPage() {
           key: t.id,
           name: t.name,
           href: `/t/${t.slug}`,
+          liveHref: `/t/${t.slug}/live`,
+          manageHref: `/manage?t=${t.id}`,
           status: t.status,
           soldOut,
           official: !!t.is_official,
@@ -169,12 +228,38 @@ export default function TournamentsPage() {
     })
   }, [tournaments, user])
 
+  const yourEvents = useMemo(
+    () =>
+      events.filter(
+        (e) =>
+          (e.entered || e.owned) &&
+          e.status !== 'COMPLETED' &&
+          e.status !== 'CANCELLED',
+      ),
+    [events],
+  )
+
+  const nextUp = useMemo(() => {
+    if (!user || yourEvents.length === 0) return null
+    const livePlaying = yourEvents.find((e) => e.status === 'LIVE' && e.entered)
+    if (livePlaying) return livePlaying
+    const liveHosting = yourEvents.find((e) => e.status === 'LIVE' && e.owned)
+    if (liveHosting) return liveHosting
+    const enteredUpcoming = yourEvents.find(
+      (e) =>
+        e.entered &&
+        (e.status === 'REGISTRATION_OPEN' || e.status === 'REGISTRATION_CLOSED'),
+    )
+    if (enteredUpcoming) return enteredUpcoming
+    return yourEvents[0] || null
+  }, [user, yourEvents])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (looksLikeInviteCode(query)) return []
     return events.filter((e) => {
       if (filter === 'official' && !e.official) return false
-      if (filter === 'mine' && !e.owned) return false
+      if (filter === 'mine' && !e.owned && !e.entered) return false
       if (filter === 'open' && (e.status !== 'REGISTRATION_OPEN' || e.soldOut)) return false
       if (filter === 'live' && e.status !== 'LIVE') return false
       if (filter === 'upcoming' && e.status !== 'REGISTRATION_OPEN' && e.status !== 'REGISTRATION_CLOSED') {
@@ -189,23 +274,24 @@ export default function TournamentsPage() {
   const emptyMessage = (() => {
     if (events.length === 0) {
       return user
-        ? 'No tournaments yet. Host a private event, or join with a code.'
-        : 'No tournaments listed yet. Log in or check back soon.'
+        ? 'No events yet. Host one, or join with a code.'
+        : 'No events listed yet. Log in or check back soon.'
     }
     if (codeFromSearch) return 'That looks like an invite code - tap below to join.'
-    if (query.trim()) return 'No tournaments match that search.'
+    if (query.trim()) return 'No events match that search.'
     if (filter === 'official') return 'No official tournaments match.'
     if (filter === 'mine') {
-      return user ? 'You don’t host any events yet.' : 'Log in to see events you host.'
+      return user ? 'You’re not in or hosting any events yet.' : 'Log in to see your events.'
     }
-    if (filter === 'open') return 'No tournaments open to join right now.'
-    if (filter === 'live') return 'No live tournaments right now.'
-    if (filter === 'upcoming') return 'No upcoming tournaments right now.'
-    if (filter === 'past') return 'No past tournaments yet.'
-    return 'No tournaments to show.'
+    if (filter === 'open') return 'No events open to join right now.'
+    if (filter === 'live') return 'No live events right now.'
+    if (filter === 'upcoming') return 'No upcoming events right now.'
+    if (filter === 'past') return 'No past events yet.'
+    return 'No events to show.'
   })()
 
   const visibleFilters = FILTERS.filter((f) => f.id !== 'mine' || !!user)
+  const nextCta = nextUp ? eventCta(nextUp) : null
 
   return (
     <div className="app-shell">
@@ -217,140 +303,189 @@ export default function TournamentsPage() {
           </div>
         )}
         <div className="page-header-row page-header-row--inline">
-          <h1 className="page-title">Tournaments</h1>
-          <div className="header-actions header-actions--tour">
+          <h1 className="page-title">Play</h1>
+        </div>
+        <p className="page-sub page-sub-tight">Join with a code, host an event, or continue playing</p>
+
+        <div className="play-hub">
+          {user && nextUp && nextCta && !isLoading && (
+            <section className="play-next-up" aria-label="Next up">
+              <p className="play-hub-label">Next up</p>
+              <div className="next-up-card">
+                <div className="next-up-card-body">
+                  <h2>{nextUp.name}</h2>
+                  <p className="tour-card-kind">
+                    {nextUp.entered ? (
+                      <span className="tour-card-in">You’re in</span>
+                    ) : (
+                      <span className="tour-card-in">Hosting</span>
+                    )}
+                    <span aria-hidden> · </span>
+                    <span>{listingStatusLabel(nextUp.status, { soldOut: nextUp.soldOut })}</span>
+                  </p>
+                  <p className="tour-card-line">{nextUp.line}</p>
+                  <p className="tour-card-meta">{nextUp.meta}</p>
+                </div>
+                <div className="next-up-card-actions">
+                  <Link to={nextCta.to} className="btn btn-primary btn-sm">
+                    {nextCta.label === 'Play' ? 'Continue playing' : nextCta.label}
+                  </Link>
+                  {nextCta.to !== nextUp.href && (
+                    <Link to={nextUp.href} className="btn btn-ghost btn-sm">
+                      Details
+                    </Link>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          <section className="play-actions" aria-label="Join or host">
             <HaveCodeButton
-              className="btn btn-ghost btn-sm"
+              className="btn btn-primary play-action-btn"
               autoOpen={openJoin}
               onAutoOpened={clearJoinParam}
               initialCode={codeFromSearch}
             >
-              Code
+              Have a code?
             </HaveCodeButton>
-            <button type="button" className="btn btn-primary btn-sm btn-new-tour" onClick={openCreate}>
+            <button type="button" className="btn btn-ghost play-action-btn" onClick={openCreate}>
               <i className="fas fa-plus" aria-hidden />
-              {isAdmin ? 'New' : 'Host'}
+              {isAdmin ? 'New tournament' : 'Host an event'}
             </button>
-          </div>
-        </div>
-        <p className="page-sub page-sub-tight">
-          Official SPI events, plus private ones you host or join with a code
-        </p>
+          </section>
 
-        <div className="tour-toolbar">
-          <div className="tour-toolbar-row tour-toolbar-inline">
-            <select
-              className="form-select tour-filter-select"
-              value={filter}
-              onChange={(e) => setFilterAndUrl(e.target.value as FilterId)}
-              aria-label="Filter tournaments"
-            >
-              {visibleFilters.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-            <input
-              className="form-input tour-search-compact"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search"
-              aria-label="Search tournaments"
-            />
-          </div>
-        </div>
-
-        {isLoading && (
-          <div className="tour-list">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="skeleton" style={{ height: 88, borderRadius: 12 }} />
-            ))}
-          </div>
-        )}
-        {isError && (
-          <div className="empty-state">
-            <p>Could not load tournaments. Please try again.</p>
-            <button type="button" className="btn btn-ghost" style={{ marginTop: 12 }} onClick={() => void refetch()}>
-              Retry
-            </button>
-          </div>
-        )}
-        {!isLoading && !isError && filtered.length > 0 && (
-          <div className="tour-list">
-            {filtered.map((e) => (
-              <Link key={e.key} to={e.href} className="tour-card-link">
-                <article
-                  className={`tour-card tour-card--simple${e.entered ? ' tour-card--entered' : ''}${
-                    !e.official ? ' tour-card--private' : ''
-                  }`}
-                >
-                  <h2>{e.name}</h2>
-                  <p className="tour-card-kind">
-                    {e.entered ? (
-                      <span className="tour-card-in">You’re in</span>
-                    ) : e.owned ? (
-                      <span className="tour-card-in">Hosting</span>
-                    ) : null}
-                    {e.entered || e.owned ? <span aria-hidden> · </span> : null}
-                    <span className={e.official ? undefined : 'tour-card-private-label'}>
-                      {e.official ? 'Official' : 'Private'}
-                    </span>
-                    <span aria-hidden> · </span>
-                    <span className={e.soldOut ? 'tour-card-sold-out' : undefined}>
-                      {listingStatusLabel(e.status, { soldOut: e.soldOut })}
-                    </span>
-                  </p>
-                  <p className="tour-card-line">{e.line}</p>
-                  <p className="tour-card-meta">{e.meta}</p>
-                </article>
-              </Link>
-            ))}
-          </div>
-        )}
-        {!isLoading && !isError && filtered.length === 0 && (
-          <div className="empty-state">
-            <p>{emptyMessage}</p>
-            {codeFromSearch && (
-              <div style={{ marginTop: 12 }}>
-                <HaveCodeButton className="btn btn-primary btn-sm" initialCode={codeFromSearch}>
-                  Join with this code
-                </HaveCodeButton>
+          {user && yourEvents.length > 0 && !isLoading && (
+            <section className="play-your-events" aria-label="Your events">
+              <div className="section-head">
+                <h2>Your events</h2>
               </div>
-            )}
-            {events.length > 0 && !codeFromSearch && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ marginTop: 12 }}
-                onClick={() => {
-                  setFilterAndUrl('all')
-                  setQuery('')
-                }}
+              <div className="tour-list tour-list--compact">
+                {yourEvents.slice(0, 6).map((e) => {
+                  const cta = eventCta(e)
+                  return (
+                    <div key={e.key} className="play-event-row">
+                      <Link to={e.href} className="play-event-row-main">
+                        <strong>{e.name}</strong>
+                        <span className="muted-note">
+                          {e.entered && e.owned
+                            ? 'Playing · Hosting'
+                            : e.entered
+                              ? 'Playing'
+                              : 'Hosting'}
+                          {' · '}
+                          {listingStatusLabel(e.status, { soldOut: e.soldOut })}
+                        </span>
+                      </Link>
+                      <Link to={cta.to} className="btn btn-ghost btn-sm">
+                        {cta.label}
+                      </Link>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <section className="play-browse" aria-label="Browse events">
+          <div className="section-head">
+            <h2>Browse</h2>
+          </div>
+
+          <div className="tour-toolbar">
+            <div className="tour-toolbar-row tour-toolbar-inline">
+              <select
+                className="form-select tour-filter-select"
+                value={filter}
+                onChange={(e) => setFilterAndUrl(e.target.value as FilterId)}
+                aria-label="Filter events"
               >
-                Clear filters
-              </button>
-            )}
-            {events.length === 0 && !codeFromSearch && (
-              <div className="header-actions header-actions--tour" style={{ marginTop: 12, justifyContent: 'center' }}>
-                <button type="button" className="btn btn-primary btn-sm btn-new-tour" onClick={openCreate}>
-                  <i className="fas fa-plus" aria-hidden />
-                  {isAdmin ? 'New' : 'Host private event'}
-                </button>
-                <HaveCodeButton className="btn btn-ghost btn-sm">Code</HaveCodeButton>
-              </div>
-            )}
-            {filter === 'mine' && events.length > 0 && !codeFromSearch && (
-              <div style={{ marginTop: 12 }}>
-                <button type="button" className="btn btn-primary btn-sm btn-new-tour" onClick={openCreate}>
-                  <i className="fas fa-plus" aria-hidden />
-                  {isAdmin ? 'New tournament' : 'Host private event'}
-                </button>
-              </div>
-            )}
+                {visibleFilters.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="form-input tour-search-compact"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search"
+                aria-label="Search events"
+              />
+            </div>
           </div>
-        )}
+
+          {isLoading && (
+            <div className="tour-list">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="skeleton" style={{ height: 88, borderRadius: 12 }} />
+              ))}
+            </div>
+          )}
+          {isError && (
+            <div className="empty-state">
+              <p>Could not load events. Please try again.</p>
+              <div className="header-actions">
+                <button type="button" className="btn btn-ghost" onClick={() => void refetch()}>
+                  Retry
+                </button>
+              </div>
+            </div>
+          )}
+          {!isLoading && !isError && filtered.length > 0 && (
+            <div className="tour-list">
+              {filtered.map((e) => (
+                <TourCard key={e.key} e={e} />
+              ))}
+            </div>
+          )}
+          {!isLoading && !isError && filtered.length === 0 && (
+            <div className="empty-state">
+              <p>{emptyMessage}</p>
+              {codeFromSearch && (
+                <div className="header-actions">
+                  <HaveCodeButton className="btn btn-primary btn-sm" initialCode={codeFromSearch}>
+                    Join with this code
+                  </HaveCodeButton>
+                </div>
+              )}
+              {events.length > 0 && !codeFromSearch && (
+                <div className="header-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      setFilterAndUrl('all')
+                      setQuery('')
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              )}
+              {events.length === 0 && !codeFromSearch && (
+                <div className="header-actions header-actions--tour">
+                  <HaveCodeButton className="btn btn-primary btn-sm">Have a code?</HaveCodeButton>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={openCreate}>
+                    <i className="fas fa-plus" aria-hidden />
+                    {isAdmin ? 'New tournament' : 'Host an event'}
+                  </button>
+                </div>
+              )}
+              {filter === 'mine' && events.length > 0 && !codeFromSearch && (
+                <div className="header-actions">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
+                    <i className="fas fa-plus" aria-hidden />
+                    {isAdmin ? 'New tournament' : 'Host an event'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </main>
 
       {showCreate && user && isAdmin && (

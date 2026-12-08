@@ -1,4 +1,5 @@
 import { previewDraw, formatGroupSizes, knockoutRoundLabel } from '../utils/drawPreview'
+import { isSocialFormat } from '../utils/tournamentFormats'
 import type { TournamentFormState } from './TournamentFormFields'
 
 type Props = {
@@ -25,8 +26,7 @@ function formatCourtHours(hours: number) {
 }
 
 /**
- * Live summary of how the draw will look - mirrors official open structure
- * (groups → Championship + optional Plate).
+ * Live summary of how the draw will look for the selected format.
  */
 export default function FormatDrawPreview({ form, teamCount }: Props) {
   const n = teamCount ?? form.max_teams
@@ -38,21 +38,9 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
     enablePlate: form.enable_plate,
     championshipSize: form.championship_size,
     plateSize: form.plate_size,
+    socialRounds: form.social_rounds,
+    courts: form.number_of_courts,
   })
-
-  if (form.format === 'ROUND_ROBIN') {
-    return (
-      <aside className="tf-draw-preview" aria-live="polite">
-        <h3 className="tf-section-title">Draw summary</h3>
-        <ul className="tf-review-list">
-          <li>
-            {n} {form.play_format === 'SINGLES' ? 'players' : 'teams'}
-          </li>
-          <li>{preview.groupMatches} matches · ~{form.match_duration_minutes} min each</li>
-        </ul>
-      </aside>
-    )
-  }
 
   if (!preview.ok) {
     return (
@@ -65,8 +53,80 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
     )
   }
 
+  const entryLabel = form.play_format === 'SINGLES' || isSocialFormat(form.format) ? 'players' : 'teams'
   const players =
-    form.play_format === 'SINGLES' ? n : n * 2
+    form.play_format === 'SINGLES' || isSocialFormat(form.format) ? n : n * 2
+
+  if (form.format === 'ROUND_ROBIN') {
+    return (
+      <aside className="tf-draw-preview" aria-live="polite">
+        <h3 className="tf-section-title">Draw summary</h3>
+        <ul className="tf-review-list">
+          <li>
+            {n} {entryLabel}
+          </li>
+          <li>{preview.groupMatches} matches · ~{form.match_duration_minutes} min each</li>
+          <li>
+            {formatCourtHours(courtHours(preview.totalMatches, form.match_duration_minutes))} court-hours
+            total
+          </li>
+        </ul>
+      </aside>
+    )
+  }
+
+  if (form.format === 'STRAIGHT_KNOCKOUT') {
+    return (
+      <aside className="tf-draw-preview" aria-live="polite">
+        <h3 className="tf-section-title">Draw summary</h3>
+        <ul className="tf-review-list">
+          <li>
+            <strong>
+              {n} {entryLabel}
+            </strong>
+          </li>
+          <li>
+            Bracket of {preview.bracketSize}
+            {preview.byeSlots > 0
+              ? ` · ${preview.byeSlots} bye${preview.byeSlots === 1 ? '' : 's'}`
+              : ''}
+          </li>
+          <li>
+            {preview.knockoutRounds.map(knockoutRoundLabel).join(' → ') || 'Knockout'}
+          </li>
+          <li>
+            {formatCourtHours(courtHours(preview.totalMatches, form.match_duration_minutes))} court-hours
+            total
+          </li>
+        </ul>
+      </aside>
+    )
+  }
+
+  if (isSocialFormat(form.format)) {
+    return (
+      <aside className="tf-draw-preview" aria-live="polite">
+        <h3 className="tf-section-title">Draw summary</h3>
+        <ul className="tf-review-list">
+          <li>
+            <strong>
+              {n} players
+            </strong>
+          </li>
+          <li>{preview.note || `${preview.totalMatches} matches`}</li>
+          <li>
+            ~{form.match_duration_minutes} min matches · {form.number_of_courts} court
+            {form.number_of_courts === 1 ? '' : 's'}
+          </li>
+          <li>
+            {formatCourtHours(courtHours(preview.totalMatches, form.match_duration_minutes))} court-hours
+            {form.format === 'MEXICANO' ? ' for round 1' : ' total'}
+          </li>
+        </ul>
+      </aside>
+    )
+  }
+
   const groupLabel =
     preview.groupSizes.length > 0
       ? `${preview.groupCount} group${preview.groupCount === 1 ? '' : 's'} (${formatGroupSizes(preview.groupSizes)})`
@@ -79,9 +139,11 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
       <ul className="tf-review-list">
         <li>
           <strong>
-            {n} {form.play_format === 'SINGLES' ? 'players' : 'teams'}
+            {n} {entryLabel}
           </strong>
-          {form.play_format !== 'SINGLES' ? ` / ${players} players` : ''}
+          {form.play_format !== 'SINGLES' && !isSocialFormat(form.format)
+            ? ` / ${players} players`
+            : ''}
         </li>
         <li>{groupLabel}</li>
         <li>
@@ -90,16 +152,18 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
             ? ' · 3 per team in a group of 4'
             : ''}
         </li>
-        {form.enable_plate ? (
+        {form.format === 'GROUP_STAGE' ? (
+          <li>No knockout — group standings decide it</li>
+        ) : form.enable_plate ? (
           <>
             <li>
-              {preview.championshipSize} teams → Championship knockout
+              {preview.championshipSize} teams → Cup
               {preview.knockoutRounds.length
                 ? ` (${preview.knockoutRounds.map(knockoutRoundLabel).join(' → ')})`
                 : ''}
             </li>
             <li>
-              {preview.plateSize} teams → Plate competition
+              {preview.plateSize} teams → Shield
               {preview.plateRounds.length
                 ? ` (${preview.plateRounds.map(knockoutRoundLabel).join(' → ')})`
                 : ''}

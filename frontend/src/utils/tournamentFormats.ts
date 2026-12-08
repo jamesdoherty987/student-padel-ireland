@@ -1,0 +1,167 @@
+/** Preset tournament formats for create / edit UX. */
+
+export type FormatPresetId =
+  | 'groups_knockout'
+  | 'cup_shield'
+  | 'round_robin'
+  | 'straight_knockout'
+  | 'group_stage'
+  | 'americano'
+  | 'mexicano'
+
+export type FormatPreset = {
+  id: FormatPresetId
+  /** Stored on tournaments.format */
+  format: string
+  label: string
+  blurb: string
+  bestFor: string
+  /** Individual entry required (partners rotate). */
+  requiresSingles: boolean
+  enablePlate: boolean
+  defaults?: {
+    play_format?: 'SINGLES' | 'DOUBLES'
+    max_teams?: number
+    match_duration_minutes?: number
+    group_size?: number
+    teams_advance_per_group?: number
+    championship_size?: number
+    plate_size?: number
+    social_rounds?: number
+    scoring_mode?: 'SIMPLE' | 'BEST_OF_3'
+    points_to_win?: number
+  }
+}
+
+export const FORMAT_PRESETS: FormatPreset[] = [
+  {
+    id: 'groups_knockout',
+    format: 'GROUP_KNOCKOUT',
+    label: 'Groups → Knockout',
+    blurb: 'Pool play first, then a knockout for the top finishers.',
+    bestFor: 'Opens & league days',
+    requiresSingles: false,
+    enablePlate: false,
+    defaults: {
+      group_size: 4,
+      teams_advance_per_group: 2,
+      max_teams: 48,
+      match_duration_minutes: 20,
+    },
+  },
+  {
+    id: 'cup_shield',
+    format: 'GROUP_KNOCKOUT',
+    label: 'Cup + Shield',
+    blurb: 'Groups, then two knockouts so more teams keep playing.',
+    bestFor: 'Big fields',
+    requiresSingles: false,
+    enablePlate: true,
+    defaults: {
+      group_size: 4,
+      championship_size: 16,
+      plate_size: 16,
+      max_teams: 48,
+      match_duration_minutes: 20,
+    },
+  },
+  {
+    id: 'round_robin',
+    format: 'ROUND_ROBIN',
+    label: 'Round robin',
+    blurb: 'Everyone plays everyone. Standings decide the winner.',
+    bestFor: 'Small fields',
+    requiresSingles: false,
+    enablePlate: false,
+    defaults: {
+      max_teams: 8,
+      match_duration_minutes: 20,
+    },
+  },
+  {
+    id: 'straight_knockout',
+    format: 'STRAIGHT_KNOCKOUT',
+    label: 'Knockout',
+    blurb: 'Single elimination from the first match. Fast and decisive.',
+    bestFor: 'Finals nights',
+    requiresSingles: false,
+    enablePlate: false,
+    defaults: {
+      max_teams: 16,
+      match_duration_minutes: 25,
+    },
+  },
+  {
+    id: 'group_stage',
+    format: 'GROUP_STAGE',
+    label: 'Groups only',
+    blurb: 'Split into pools and play within them — no knockout stage.',
+    bestFor: 'Social league',
+    requiresSingles: false,
+    enablePlate: false,
+    defaults: {
+      group_size: 4,
+      max_teams: 24,
+      match_duration_minutes: 20,
+    },
+  },
+  {
+    id: 'americano',
+    format: 'AMERICANO',
+    label: 'Americano',
+    blurb: 'Players enter alone. Partners and opponents rotate every round.',
+    bestFor: 'Social nights',
+    requiresSingles: true,
+    enablePlate: false,
+    defaults: {
+      play_format: 'SINGLES',
+      max_teams: 16,
+      match_duration_minutes: 15,
+      social_rounds: 8,
+      scoring_mode: 'SIMPLE',
+      points_to_win: 21,
+    },
+  },
+  {
+    id: 'mexicano',
+    format: 'MEXICANO',
+    label: 'Mexicano',
+    blurb: 'Like Americano, but each new round pairs by current ranking.',
+    bestFor: 'Competitive social',
+    requiresSingles: true,
+    enablePlate: false,
+    defaults: {
+      play_format: 'SINGLES',
+      max_teams: 16,
+      match_duration_minutes: 15,
+      social_rounds: 8,
+      scoring_mode: 'SIMPLE',
+      points_to_win: 21,
+    },
+  },
+]
+
+export function isSocialFormat(format?: string | null) {
+  const f = (format || '').toUpperCase()
+  return f === 'AMERICANO' || f === 'MEXICANO'
+}
+
+export function isGroupKnockoutFormat(format?: string | null) {
+  return (format || '').toUpperCase() === 'GROUP_KNOCKOUT'
+}
+
+export function presetIdFromForm(format: string, enablePlate: boolean): FormatPresetId {
+  const f = (format || 'GROUP_KNOCKOUT').toUpperCase()
+  if (f === 'GROUP_KNOCKOUT' && enablePlate) return 'cup_shield'
+  if (f === 'GROUP_KNOCKOUT') return 'groups_knockout'
+  if (f === 'ROUND_ROBIN') return 'round_robin'
+  if (f === 'STRAIGHT_KNOCKOUT') return 'straight_knockout'
+  if (f === 'GROUP_STAGE') return 'group_stage'
+  if (f === 'AMERICANO') return 'americano'
+  if (f === 'MEXICANO') return 'mexicano'
+  return 'groups_knockout'
+}
+
+export function getFormatPreset(id: FormatPresetId): FormatPreset {
+  return FORMAT_PRESETS.find((p) => p.id === id) || FORMAT_PRESETS[0]
+}

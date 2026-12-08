@@ -32,7 +32,7 @@ function toForm(tournament: Tournament): TournamentFormState {
       ? toDatetimeLocalValue(tournament.registration_deadline)
       : '',
     play_format: tournament.play_format === 'SINGLES' ? 'SINGLES' : 'DOUBLES',
-    format: tournament.format === 'ROUND_ROBIN' ? 'ROUND_ROBIN' : 'GROUP_KNOCKOUT',
+    format: tournament.format || 'GROUP_KNOCKOUT',
     number_of_courts: tournament.number_of_courts,
     match_duration_minutes: tournament.match_duration_minutes,
     max_teams: tournament.max_teams,
@@ -50,6 +50,7 @@ function toForm(tournament: Tournament): TournamentFormState {
     points_to_win: tournament.points_to_win ?? 21,
     lunch_break_start: (tournament.lunch_break_start || '').toString().slice(0, 5),
     lunch_break_minutes: tournament.lunch_break_minutes || 0,
+    social_rounds: tournament.social_rounds ?? 8,
   }
 }
 
@@ -149,9 +150,10 @@ export default function EditTournamentModal({
         match_duration_minutes: form.match_duration_minutes,
         group_size: form.group_size,
         teams_advance_per_group: form.teams_advance_per_group,
-        enable_plate: form.enable_plate,
+        enable_plate: form.format === 'GROUP_KNOCKOUT' ? form.enable_plate : false,
         championship_size: form.championship_size,
         plate_size: form.plate_size,
+        social_rounds: form.social_rounds || 8,
         scoring_mode: form.scoring_mode === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE',
         points_to_win: form.points_to_win,
         lunch_break_start:

@@ -95,6 +95,7 @@ export default function FixturesPage() {
   const sections = useMemo(() => {
     const out: SheetSection[] = []
     const groups = new Map<string, Match[]>()
+    const social = new Map<string, Match[]>()
     const championship: Match[] = []
     const plate: Match[] = []
     const other: Match[] = []
@@ -105,6 +106,11 @@ export default function FixturesPage() {
         const list = groups.get(key) || []
         list.push(m)
         groups.set(key, list)
+      } else if (m.stage === 'SOCIAL') {
+        const key = m.round || 'ROUND_1'
+        const list = social.get(key) || []
+        list.push(m)
+        social.set(key, list)
       } else if (m.stage === 'KNOCKOUT') {
         championship.push(m)
       } else if (m.stage === 'PLATE') {
@@ -134,6 +140,19 @@ export default function FixturesPage() {
       return Array.from(map.entries())
         .sort((a, b) => knockoutRoundOrder(a[0]) - knockoutRoundOrder(b[0]))
         .map(([round, ms]) => ({ round, matches: ms.slice().sort(matchSort) }))
+    }
+
+    const socialRounds = Array.from(social.keys()).sort((a, b) => {
+      const na = Number((a.match(/(\d+)/) || [])[1] || 0)
+      const nb = Number((b.match(/(\d+)/) || [])[1] || 0)
+      return na - nb || a.localeCompare(b)
+    })
+    for (const round of socialRounds) {
+      out.push({
+        id: `social-${round}`,
+        title: knockoutRoundLabel(round, 'SOCIAL'),
+        matches: (social.get(round) || []).slice().sort(matchSort),
+      })
     }
 
     for (const block of byKnockoutRound(championship)) {
@@ -169,7 +188,7 @@ export default function FixturesPage() {
   const managePath = tournament ? `/manage?t=${encodeURIComponent(tournament.id)}` : '/manage'
 
   const groupMatchCount = useMemo(
-    () => matches.filter((m) => m.stage === 'GROUP').length,
+    () => matches.filter((m) => m.stage === 'GROUP' || m.stage === 'SOCIAL').length,
     [matches],
   )
 

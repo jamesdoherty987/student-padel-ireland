@@ -45,7 +45,13 @@ export function qualificationByTeamId(
   if (!groups.length) return map
 
   const format = (opts.format || 'GROUP_KNOCKOUT').toUpperCase()
-  if (format === 'ROUND_ROBIN') {
+  if (
+    format === 'ROUND_ROBIN' ||
+    format === 'GROUP_STAGE' ||
+    format === 'AMERICANO' ||
+    format === 'MEXICANO' ||
+    format === 'STRAIGHT_KNOCKOUT'
+  ) {
     for (const g of groups) {
       for (const row of g.standings) map[row.team_id] = 'out'
     }

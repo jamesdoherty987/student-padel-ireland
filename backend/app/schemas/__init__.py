@@ -209,6 +209,7 @@ class TournamentCreate(BaseModel):
     enable_plate: bool = False
     championship_size: int = Field(default=16, ge=2, le=64)
     plate_size: int = Field(default=16, ge=2, le=64)
+    social_rounds: int = Field(default=8, ge=1, le=32)
     scoring_mode: ScoringMode = ScoringMode.SIMPLE
     points_to_win: int = Field(default=21, ge=5, le=99)
     lunch_break_start: Optional[time] = None
@@ -265,6 +266,7 @@ class TournamentUpdate(BaseModel):
     enable_plate: Optional[bool] = None
     championship_size: Optional[int] = Field(default=None, ge=2, le=64)
     plate_size: Optional[int] = Field(default=None, ge=2, le=64)
+    social_rounds: Optional[int] = Field(default=None, ge=1, le=32)
     scoring_mode: Optional[ScoringMode] = None
     points_to_win: Optional[int] = Field(default=None, ge=5, le=99)
     lunch_break_start: Optional[time] = None
@@ -332,6 +334,7 @@ class TournamentOut(BaseModel):
     enable_plate: bool = False
     championship_size: int = 16
     plate_size: int = 16
+    social_rounds: int = 8
     scoring_mode: str = ScoringMode.SIMPLE.value
     points_to_win: int = 21
     lunch_break_start: Optional[time] = None

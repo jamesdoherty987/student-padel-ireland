@@ -118,6 +118,7 @@ from app.services.tournament_generator import (
     GeneratorConfig,
     TeamRef,
     _order_teams_for_seeding,
+    build_mexicano_next_round,
     generate_tournament,
 )
 
@@ -401,6 +402,7 @@ def _membership_for_user(
         .filter(
             Team.tournament_id == tournament_id,
             Team.withdrawn.is_(False),
+            _not_pairing_team(),
             TeamPlayer.user_id == user_id,
             Registration.status.in_(_active_entry_statuses()),
         )
@@ -408,6 +410,29 @@ def _membership_for_user(
         .first()
     )
     return row
+
+
+def _match_ids_involving_user(db: Session, tournament_id: UUID, user_id: UUID) -> list[UUID]:
+    """Match IDs where the user is on either side (works for pairing sides too)."""
+    return [
+        row[0]
+        for row in (
+            db.query(Match.id)
+            .join(
+                TeamPlayer,
+                or_(
+                    TeamPlayer.team_id == Match.team_a_id,
+                    TeamPlayer.team_id == Match.team_b_id,
+                ),
+            )
+            .filter(
+                Match.tournament_id == tournament_id,
+                TeamPlayer.user_id == user_id,
+            )
+            .distinct()
+            .all()
+        )
+    ]
 
 
 def _are_friends(db: Session, a: UUID, b: UUID) -> bool:
@@ -553,6 +578,16 @@ def _doubles_team_complete(db: Session, team_id: UUID) -> bool:
     return _team_member_count(db, team_id) >= 2
 
 
+def _is_social_format(t: Tournament | str | None) -> bool:
+    fmt = (getattr(t, "format", None) if not isinstance(t, str) else t) or ""
+    return str(fmt).upper() in ("AMERICANO", "MEXICANO")
+
+
+def _not_pairing_team():
+    """Registered entries only — exclude ephemeral Americano/Mexicano sides."""
+    return or_(Team.is_pairing.is_(False), Team.is_pairing.is_(None))
+
+
 def _paid_team_count(db: Session, tournament_id: UUID) -> int:
     return (
         db.query(Team)
@@ -560,10 +595,113 @@ def _paid_team_count(db: Session, tournament_id: UUID) -> int:
         .filter(
             Team.tournament_id == tournament_id,
             Team.withdrawn.is_(False),
+            _not_pairing_team(),
             Registration.status == PaymentStatus.PAID.value,
         )
         .count()
     )
+
+
+def _pairing_team_name(db: Session, entry_a_id: UUID, entry_b_id: UUID) -> str:
+    def _label(team_id: UUID) -> str:
+        team = db.get(Team, team_id)
+        if not team:
+            return "Player"
+        members = (
+            db.query(TeamPlayer)
+            .options(joinedload(TeamPlayer.user))
+            .filter(TeamPlayer.team_id == team_id)
+            .order_by(TeamPlayer.slot)
+            .all()
+        )
+        if members and members[0].user:
+            return (members[0].user.full_name or team.name or "Player").strip()
+        return (team.name or "Player").strip()
+
+    left = _label(entry_a_id)
+    right = _label(entry_b_id)
+    name = f"{left} / {right}"
+    return name[:120]
+
+
+def _create_pairing_team(
+    db: Session,
+    tournament_id: UUID,
+    entry_a_id: UUID,
+    entry_b_id: UUID,
+) -> Team:
+    """Build an ephemeral doubles side from two singles entry teams."""
+    name = _pairing_team_name(db, entry_a_id, entry_b_id)
+    pair = Team(
+        tournament_id=tournament_id,
+        name=name,
+        is_pairing=True,
+        checked_in=True,
+    )
+    db.add(pair)
+    db.flush()
+
+    slot = 1
+    for entry_id in (entry_a_id, entry_b_id):
+        members = (
+            db.query(TeamPlayer)
+            .filter(TeamPlayer.team_id == entry_id)
+            .order_by(TeamPlayer.slot)
+            .all()
+        )
+        if not members:
+            raise HTTPException(400, "Social draw needs each entry to have a player")
+        db.add(
+            TeamPlayer(
+                team_id=pair.id,
+                user_id=members[0].user_id,
+                slot=slot,
+                invitation_accepted=True,
+            )
+        )
+        slot += 1
+    return pair
+
+
+def _delete_pairing_teams(db: Session, tournament_id: UUID) -> None:
+    pairing_ids = [
+        row.id
+        for row in db.query(Team.id)
+        .filter(Team.tournament_id == tournament_id, Team.is_pairing.is_(True))
+        .all()
+    ]
+    if not pairing_ids:
+        return
+    db.query(TeamPlayer).filter(TeamPlayer.team_id.in_(pairing_ids)).delete(
+        synchronize_session=False
+    )
+    db.query(Team).filter(Team.id.in_(pairing_ids)).delete(synchronize_session=False)
+
+
+def _apply_knockout_byes(db: Session, matches: list[Match]) -> None:
+    """Auto-complete first-round BYE shells and fill the next bracket slot."""
+    by_id = {m.id: m for m in matches}
+    for m in matches:
+        a_bye = (m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id
+        b_bye = (m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id
+        if a_bye == b_bye:
+            continue
+        winner_id = m.team_b_id if a_bye else m.team_a_id
+        if not winner_id:
+            continue
+        m.winner_id = winner_id
+        m.status = MatchStatus.WALKOVER.value
+        m.scheduled_start = None
+        m.court_number = None
+        if m.next_match_id and m.next_match_slot in ("A", "B"):
+            nxt = by_id.get(m.next_match_id) or db.get(Match, m.next_match_id)
+            if nxt:
+                if m.next_match_slot == "A":
+                    nxt.team_a_id = winner_id
+                    nxt.team_a_placeholder = None
+                else:
+                    nxt.team_b_id = winner_id
+                    nxt.team_b_placeholder = None
 
 
 def _team_count(db: Session, tournament_id: UUID) -> int:
@@ -940,6 +1078,7 @@ def _tournament_out(
         enable_plate=bool(getattr(t, "enable_plate", False)),
         championship_size=int(getattr(t, "championship_size", 16) or 16),
         plate_size=int(getattr(t, "plate_size", 16) or 16),
+        social_rounds=int(getattr(t, "social_rounds", None) or 8),
         scoring_mode=getattr(t, "scoring_mode", None) or ScoringMode.SIMPLE.value,
         points_to_win=int(getattr(t, "points_to_win", None) or 21),
         lunch_break_start=getattr(t, "lunch_break_start", None),
@@ -1681,6 +1820,7 @@ def create_tournament(
         enable_plate=bool(body.enable_plate),
         championship_size=body.championship_size,
         plate_size=body.plate_size,
+        social_rounds=int(getattr(body, "social_rounds", None) or 8),
         scoring_mode=(
             body.scoring_mode.value
             if getattr(body, "scoring_mode", None) is not None
@@ -1694,6 +1834,12 @@ def create_tournament(
         tie_break_order=body.tie_break_order
         or "points,head_to_head,set_difference,game_difference,games_won",
     )
+    # Social formats always use individual entry; plate only for groups→knockout
+    if _is_social_format(t):
+        t.play_format = PlayFormat.SINGLES.value
+        t.enable_plate = False
+    if (t.format or "").upper() != "GROUP_KNOCKOUT":
+        t.enable_plate = False
     db.add(t)
     db.flush()
     _sync_courts(db, t.id, body.number_of_courts, body.court_names)
@@ -1809,6 +1955,11 @@ def update_tournament(
         if hasattr(value, "value"):
             value = value.value
         setattr(t, field, value)
+    if _is_social_format(t):
+        t.play_format = PlayFormat.SINGLES.value
+        t.enable_plate = False
+    if (t.format or "").upper() != "GROUP_KNOCKOUT":
+        t.enable_plate = False
     if body.number_of_courts is not None or court_names is not None:
         _sync_courts(
             db,
@@ -2642,6 +2793,8 @@ def list_teams(
     # Organisers see withdrawn entries so they can filter them; public lists stay active-only
     if not include_details:
         q = q.filter(Team.withdrawn.is_(False))
+    # Never list ephemeral pairing sides as entries
+    q = q.filter(_not_pairing_team())
     teams = q.order_by(Team.withdrawn.asc(), Team.name).all()
     return [
         _team_out(team, db, include_player_details=include_details, singles=singles)
@@ -3380,11 +3533,17 @@ def generate(
         .filter(
             Team.tournament_id == tournament_id,
             Team.withdrawn.is_(False),
+            _not_pairing_team(),
             Registration.status == PaymentStatus.PAID.value,
         )
         .all()
     )
-    singles = _is_singles(t)
+    fmt = (t.format or "GROUP_KNOCKOUT").upper()
+    social = _is_social_format(fmt)
+    if social:
+        t.play_format = PlayFormat.SINGLES.value
+        t.enable_plate = False
+    singles = _is_singles(t) or social
     if not singles:
         incomplete = [team for team in paid_teams if len(team.members or []) < 2]
         paid_teams = [team for team in paid_teams if len(team.members or []) >= 2]
@@ -3396,8 +3555,12 @@ def generate(
                 f"{len(incomplete)} paid team(s) are missing a partner ({names}{extra}). "
                 "Ask them to add a partner, or withdraw those entries before generating.",
             )
-    if len(paid_teams) < 2:
-        raise HTTPException(400, "Need at least 2 paid teams to generate")
+    min_entries = 4 if social else 2
+    if len(paid_teams) < min_entries:
+        raise HTTPException(
+            400,
+            f"Need at least {min_entries} paid {'players' if social or singles else 'teams'} to generate",
+        )
 
     # Clear previous generation (SQLite-safe)
     existing_match_ids = [m.id for m in db.query(Match.id).filter(Match.tournament_id == tournament_id).all()]
@@ -3412,15 +3575,17 @@ def generate(
     if existing_group_ids:
         db.query(GroupTeam).filter(GroupTeam.group_id.in_(existing_group_ids)).delete(synchronize_session=False)
     db.query(Group).filter(Group.tournament_id == tournament_id).delete(synchronize_session=False)
+    _delete_pairing_teams(db, tournament_id)
 
     body = body or GenerateRequest()
     courts = body.courts or t.number_of_courts
     duration = body.match_duration_minutes or t.match_duration_minutes
     group_size = body.group_size or t.group_size
     advance = body.teams_advance_per_group or t.teams_advance_per_group
-    enable_plate = bool(getattr(t, "enable_plate", False))
+    enable_plate = bool(getattr(t, "enable_plate", False)) and fmt == "GROUP_KNOCKOUT"
     championship_size = int(getattr(t, "championship_size", 16) or 16)
     plate_size = int(getattr(t, "plate_size", 16) or 16)
+    social_rounds = int(getattr(t, "social_rounds", None) or 8)
     seeding_mode = (body.seeding_mode or "alphabetical").strip().lower()
     manual_groups_raw = body.manual_groups
     if seeding_mode not in (
@@ -3434,7 +3599,7 @@ def generate(
     if seeding_mode == "manual" and not manual_groups_raw:
         raise HTTPException(400, "Manual seeding requires group assignments")
 
-    if not enable_plate and advance > group_size:
+    if fmt == "GROUP_KNOCKOUT" and not enable_plate and advance > group_size:
         raise HTTPException(
             400,
             f"Teams advancing per group ({advance}) cannot exceed group size ({group_size})",
@@ -3515,10 +3680,11 @@ def generate(
         start_time=start_dt,
         group_size=group_size,
         teams_advance_per_group=advance,
-        format=t.format,
+        format=fmt,
         enable_plate=enable_plate,
         championship_size=championship_size,
         plate_size=plate_size,
+        social_rounds=social_rounds,
         seeding_mode=seeding_mode,
         manual_groups=manual_groups,
         random_seed=body.random_seed,
@@ -3540,6 +3706,8 @@ def generate(
             t.championship_size = generated.championship_size
         if generated.plate_size:
             t.plate_size = generated.plate_size
+    if social:
+        t.social_rounds = social_rounds
 
     court_by_num = {
         c.court_number: c
@@ -3558,6 +3726,23 @@ def generate(
     created_matches: list[Match] = []
     for gm in generated.matches:
         court = court_by_num.get(gm.court_number) if gm.court_number else None
+        team_a_id = UUID(gm.team_a_id) if gm.team_a_id else None
+        team_b_id = UUID(gm.team_b_id) if gm.team_b_id else None
+        if gm.stage == "SOCIAL" and gm.side_a_entry_ids and gm.side_b_entry_ids:
+            pair_a = _create_pairing_team(
+                db,
+                t.id,
+                UUID(gm.side_a_entry_ids[0]),
+                UUID(gm.side_a_entry_ids[1]),
+            )
+            pair_b = _create_pairing_team(
+                db,
+                t.id,
+                UUID(gm.side_b_entry_ids[0]),
+                UUID(gm.side_b_entry_ids[1]),
+            )
+            team_a_id = pair_a.id
+            team_b_id = pair_b.id
         m = Match(
             tournament_id=t.id,
             round=gm.round,
@@ -3566,8 +3751,8 @@ def generate(
             court_id=court.id if court else None,
             court_number=gm.court_number,
             scheduled_start=gm.scheduled_start,
-            team_a_id=UUID(gm.team_a_id) if gm.team_a_id else None,
-            team_b_id=UUID(gm.team_b_id) if gm.team_b_id else None,
+            team_a_id=team_a_id,
+            team_b_id=team_b_id,
             team_a_placeholder=gm.team_a_placeholder,
             team_b_placeholder=gm.team_b_placeholder,
             status=MatchStatus.SCHEDULED.value,
@@ -3586,6 +3771,9 @@ def generate(
                 stage_db[i].next_match_id = stage_db[gm.feeds_into_index].id
                 stage_db[i].next_match_slot = gm.feeds_into_slot
 
+    if fmt == "STRAIGHT_KNOCKOUT":
+        _apply_knockout_byes(db, created_matches)
+
     if t.status in (TournamentStatus.REGISTRATION_OPEN.value, TournamentStatus.REGISTRATION_CLOSED.value, TournamentStatus.DRAFT.value):
         t.status = TournamentStatus.REGISTRATION_CLOSED.value
 
@@ -3602,9 +3790,152 @@ def generate(
         "enable_plate": generated.enable_plate,
         "championship_size": generated.championship_size,
         "plate_size": generated.plate_size,
+        "social_rounds": social_rounds if social else 0,
         "paid_teams": len(paid_teams),
         "max_teams": t.max_teams,
         "seeding_mode": seeding_mode,
+        "format": fmt,
+    }
+
+
+@router.post("/tournaments/{tournament_id}/social-next-round")
+def generate_social_next_round(
+    tournament_id: UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Append the next Mexicano round from current player standings."""
+    t = db.get(Tournament, tournament_id)
+    if not t:
+        raise HTTPException(404, "Tournament not found")
+    _assert_organiser(user, t, db)
+    if (t.format or "").upper() != "MEXICANO":
+        raise HTTPException(400, "Next-round generation is only for Mexicano events")
+
+    social_rounds = int(getattr(t, "social_rounds", None) or 8)
+    existing = (
+        db.query(Match)
+        .filter(Match.tournament_id == t.id, Match.stage == "SOCIAL")
+        .order_by(Match.sort_order)
+        .all()
+    )
+    if not existing:
+        raise HTTPException(400, "Generate the draw first")
+
+    round_nums: set[int] = set()
+    for m in existing:
+        if m.round and m.round.startswith("ROUND_"):
+            try:
+                round_nums.add(int(m.round.replace("ROUND_", "", 1)))
+            except ValueError:
+                continue
+    current = max(round_nums) if round_nums else 0
+    if current >= social_rounds:
+        raise HTTPException(400, f"Already at the planned {social_rounds} rounds")
+
+    latest = [m for m in existing if m.round == f"ROUND_{current}"]
+    if not latest:
+        raise HTTPException(400, "Could not find the current Mexicano round")
+    unfinished = [
+        m
+        for m in latest
+        if m.status
+        not in (
+            MatchStatus.COMPLETED.value,
+            MatchStatus.WALKOVER.value,
+            MatchStatus.CANCELLED.value,
+        )
+    ]
+    if unfinished:
+        raise HTTPException(400, "Finish every match in the current round before adding the next")
+
+    # Rank entry teams by social points (games points scored)
+    payload = _social_standings_payload(db, t)
+    standings = (payload[0]["standings"] if payload else []) or []
+    if len(standings) < 4:
+        raise HTTPException(400, "Need at least 4 players for the next round")
+
+    ranked_refs: list[TeamRef] = []
+    for row in standings:
+        team = db.get(Team, row.team_id)
+        if not team or getattr(team, "is_pairing", False) or team.withdrawn:
+            continue
+        ranked_refs.append(
+            TeamRef(id=str(team.id), name=team.name, seed=team.seed, gender=team.gender)
+        )
+    if len(ranked_refs) < 4:
+        raise HTTPException(400, "Need at least 4 active players for the next round")
+
+    last_starts = [m.scheduled_start for m in latest if m.scheduled_start]
+    if last_starts:
+        from datetime import timedelta as _td
+
+        # Place next round after the previous round's matches
+        start_dt = max(last_starts) + _td(minutes=int(t.match_duration_minutes or 15) + 5)
+    else:
+        start_dt = datetime.combine(t.event_date, t.start_time, tzinfo=DUBLIN_TZ).astimezone(
+            timezone.utc
+        )
+
+    lunch_mins = int(getattr(t, "lunch_break_minutes", None) or 0)
+    lunch_start_t = getattr(t, "lunch_break_start", None)
+    lunch_start_dt = None
+    if lunch_mins > 0 and lunch_start_t:
+        lunch_start_dt = datetime.combine(t.event_date, lunch_start_t, tzinfo=DUBLIN_TZ).astimezone(
+            timezone.utc
+        )
+
+    sort_start = (max((m.sort_order for m in existing), default=-1) + 1)
+    try:
+        generated = build_mexicano_next_round(
+            ranked_teams=ranked_refs,
+            courts=t.number_of_courts,
+            round_index=current + 1,
+            start_time=start_dt,
+            match_duration_minutes=t.match_duration_minutes,
+            lunch_break_start=lunch_start_dt,
+            lunch_break_minutes=lunch_mins if lunch_start_dt else 0,
+            sort_start=sort_start,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    court_by_num = {
+        c.court_number: c for c in db.query(Court).filter(Court.tournament_id == t.id).all()
+    }
+    created = 0
+    for gm in generated.matches:
+        if not gm.side_a_entry_ids or not gm.side_b_entry_ids:
+            continue
+        pair_a = _create_pairing_team(
+            db, t.id, UUID(gm.side_a_entry_ids[0]), UUID(gm.side_a_entry_ids[1])
+        )
+        pair_b = _create_pairing_team(
+            db, t.id, UUID(gm.side_b_entry_ids[0]), UUID(gm.side_b_entry_ids[1])
+        )
+        court = court_by_num.get(gm.court_number) if gm.court_number else None
+        db.add(
+            Match(
+                tournament_id=t.id,
+                round=gm.round,
+                stage="SOCIAL",
+                court_id=court.id if court else None,
+                court_number=gm.court_number,
+                scheduled_start=gm.scheduled_start,
+                team_a_id=pair_a.id,
+                team_b_id=pair_b.id,
+                status=MatchStatus.SCHEDULED.value,
+                sort_order=gm.sort_order,
+            )
+        )
+        created += 1
+
+    db.commit()
+    return {
+        "ok": True,
+        "round": current + 1,
+        "matches": created,
+        "social_rounds": social_rounds,
     }
 
 
@@ -4162,7 +4493,7 @@ def shift_tournament_schedule(
     stages = None
     if body.stages:
         stages = [s.strip().upper() for s in body.stages if s and s.strip()]
-        allowed = {"GROUP", "KNOCKOUT", "PLATE"}
+        allowed = {"GROUP", "KNOCKOUT", "PLATE", "SOCIAL"}
         bad = [s for s in stages if s not in allowed]
         if bad:
             raise HTTPException(400, f"Unknown stages: {', '.join(bad)}")
@@ -4203,7 +4534,14 @@ def _qualification_by_team(
 ) -> dict[str, str]:
     """Projected Cup/Shield (or Qualify) path from current group tables."""
     out: dict[str, str] = {}
-    if (format_name or "").upper() == "ROUND_ROBIN":
+    fmt = (format_name or "").upper()
+    if fmt in (
+        "ROUND_ROBIN",
+        "GROUP_STAGE",
+        "AMERICANO",
+        "MEXICANO",
+        "STRAIGHT_KNOCKOUT",
+    ):
         for rows in ranked_by_group:
             for tid in rows:
                 out[tid] = "out"
@@ -4241,7 +4579,151 @@ def _qualification_by_team(
     return out
 
 
+def _social_standings_payload(db: Session, t: Tournament) -> list[dict]:
+    """Player leaderboard for Americano / Mexicano (points = games scored)."""
+    entries = (
+        db.query(Team)
+        .options(joinedload(Team.members))
+        .filter(
+            Team.tournament_id == t.id,
+            Team.withdrawn.is_(False),
+            _not_pairing_team(),
+        )
+        .all()
+    )
+    user_to_entry: dict[UUID, Team] = {}
+    for team in entries:
+        for member in team.members or []:
+            user_to_entry[member.user_id] = team
+
+    # Aggregate by entry team id
+    stats: dict[str, dict] = {
+        str(team.id): {
+            "team": team,
+            "played": 0,
+            "wins": 0,
+            "losses": 0,
+            "points": 0,  # game points scored (Americano-style)
+            "games_won": 0,
+            "games_lost": 0,
+            "sets_won": 0,
+            "sets_lost": 0,
+        }
+        for team in entries
+    }
+
+    matches = (
+        db.query(Match)
+        .options(joinedload(Match.score))
+        .filter(
+            Match.tournament_id == t.id,
+            Match.stage == "SOCIAL",
+            Match.status.in_([MatchStatus.COMPLETED.value, MatchStatus.WALKOVER.value]),
+        )
+        .all()
+    )
+
+    def _side_entries(pair_team_id: UUID | None) -> list[Team]:
+        if not pair_team_id:
+            return []
+        pair = (
+            db.query(Team)
+            .options(joinedload(Team.members))
+            .filter(Team.id == pair_team_id)
+            .first()
+        )
+        if not pair:
+            return []
+        found: list[Team] = []
+        for member in pair.members or []:
+            entry = user_to_entry.get(member.user_id)
+            if entry and entry not in found:
+                found.append(entry)
+        return found
+
+    for m in matches:
+        side_a = _side_entries(m.team_a_id)
+        side_b = _side_entries(m.team_b_id)
+        if len(side_a) < 1 or len(side_b) < 1:
+            continue
+        sets: list[tuple[int, int]] = []
+        if m.score:
+            sets = [
+                (m.score.set1_a, m.score.set1_b),
+                (m.score.set2_a, m.score.set2_b),
+                (m.score.set3_a, m.score.set3_b),
+            ]
+            sets = [(a, b) for a, b in sets if a or b]
+        games_a = sum(a for a, _ in sets) if sets else 0
+        games_b = sum(b for _, b in sets) if sets else 0
+        if m.status == MatchStatus.WALKOVER.value and m.winner_id:
+            a_won = m.winner_id == m.team_a_id
+        elif sets:
+            a_won = games_a > games_b
+        else:
+            continue
+
+        for entry in side_a:
+            row = stats[str(entry.id)]
+            row["played"] += 1
+            row["games_won"] += games_a
+            row["games_lost"] += games_b
+            row["points"] += games_a
+            if a_won:
+                row["wins"] += 1
+                row["sets_won"] += 1
+            else:
+                row["losses"] += 1
+                row["sets_lost"] += 1
+        for entry in side_b:
+            row = stats[str(entry.id)]
+            row["played"] += 1
+            row["games_won"] += games_b
+            row["games_lost"] += games_a
+            row["points"] += games_b
+            if not a_won:
+                row["wins"] += 1
+                row["sets_won"] += 1
+            else:
+                row["losses"] += 1
+                row["sets_lost"] += 1
+
+    ranked = sorted(
+        stats.values(),
+        key=lambda r: (
+            -r["points"],
+            -r["wins"],
+            -(r["games_won"] - r["games_lost"]),
+            -r["games_won"],
+            (r["team"].name or "").lower(),
+        ),
+    )
+    standings: list[StandingOut] = []
+    for r in ranked:
+        team: Team = r["team"]
+        standings.append(
+            StandingOut(
+                team_id=team.id,
+                team_name=team.name,
+                played=r["played"],
+                wins=r["wins"],
+                losses=r["losses"],
+                points=r["points"],
+                sets_won=r["sets_won"],
+                sets_lost=r["sets_lost"],
+                games_won=r["games_won"],
+                games_lost=r["games_lost"],
+                set_difference=r["sets_won"] - r["sets_lost"],
+                game_difference=r["games_won"] - r["games_lost"],
+            )
+        )
+    return [{"group": "Leaderboard", "standings": standings}]
+
+
 def _standings_payload(db: Session, t: Tournament) -> list[dict]:
+    if _is_social_format(t):
+        return _social_standings_payload(db, t)
+
     groups = db.query(Group).filter(Group.tournament_id == t.id).order_by(Group.sort_order).all()
     tie_order = [x.strip() for x in (t.tie_break_order or "").split(",") if x.strip()]
     ranked_team_ids: list[list[str]] = []
@@ -5167,6 +5649,7 @@ def player_view(
                 .filter(
                     Team.tournament_id == t.id,
                     Team.withdrawn.is_(False),
+                    _not_pairing_team(),
                     Registration.status.in_(_active_entry_statuses()),
                 )
                 .distinct()
@@ -5200,47 +5683,51 @@ def player_view(
                         partner_name = m.user.full_name
                         partner_email = m.user.email
                         break
-            # Only expose fixtures for paid entries
+            # Only expose fixtures for paid entries (include pairing-side social matches)
             if my_team and my_payment_status == PaymentStatus.PAID.value:
+                my_match_ids = _match_ids_involving_user(db, t.id, user.id)
                 status_rank = case(
                     (Match.status == MatchStatus.AWAITING_CONFIRM.value, 0),
                     (Match.status == MatchStatus.LIVE.value, 1),
                     (Match.status == MatchStatus.CALLED.value, 2),
                     else_=3,
                 )
-                upcoming = (
-                    db.query(Match)
-                    .options(joinedload(Match.score))
-                    .filter(
-                        Match.tournament_id == t.id,
-                        Match.status.in_(
-                            [
-                                MatchStatus.SCHEDULED.value,
-                                MatchStatus.CALLED.value,
-                                MatchStatus.LIVE.value,
-                                MatchStatus.AWAITING_CONFIRM.value,
-                            ]
-                        ),
-                        ((Match.team_a_id == my_team.id) | (Match.team_b_id == my_team.id)),
+                if my_match_ids:
+                    upcoming = (
+                        db.query(Match)
+                        .options(joinedload(Match.score))
+                        .filter(
+                            Match.tournament_id == t.id,
+                            Match.id.in_(my_match_ids),
+                            Match.status.in_(
+                                [
+                                    MatchStatus.SCHEDULED.value,
+                                    MatchStatus.CALLED.value,
+                                    MatchStatus.LIVE.value,
+                                    MatchStatus.AWAITING_CONFIRM.value,
+                                ]
+                            ),
+                        )
+                        .order_by(status_rank, Match.scheduled_start)
+                        .all()
                     )
-                    .order_by(status_rank, Match.scheduled_start)
-                    .all()
-                )
-                my_upcoming = [_match_out(db, m, court_names=None, viewer=user) for m in upcoming]
-                next_match = my_upcoming[0] if my_upcoming else None
-                done = (
-                    db.query(Match)
-                    .options(joinedload(Match.score))
-                    .filter(
-                        Match.tournament_id == t.id,
-                        Match.status.in_([MatchStatus.COMPLETED.value, MatchStatus.WALKOVER.value]),
-                        ((Match.team_a_id == my_team.id) | (Match.team_b_id == my_team.id)),
+                    my_upcoming = [_match_out(db, m, court_names=None, viewer=user) for m in upcoming]
+                    next_match = my_upcoming[0] if my_upcoming else None
+                    done = (
+                        db.query(Match)
+                        .options(joinedload(Match.score))
+                        .filter(
+                            Match.tournament_id == t.id,
+                            Match.id.in_(my_match_ids),
+                            Match.status.in_(
+                                [MatchStatus.COMPLETED.value, MatchStatus.WALKOVER.value]
+                            ),
+                        )
+                        .order_by(Match.scheduled_start.desc())
+                        .all()
                     )
-                    .order_by(Match.scheduled_start.desc())
-                    .all()
-                )
-                for m in done:
-                    my_results.append(_match_out(db, m, viewer=user))
+                    for m in done:
+                        my_results.append(_match_out(db, m, viewer=user))
 
     partner_invite_pending = False
     needs_partner = False

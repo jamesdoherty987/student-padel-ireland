@@ -95,6 +95,8 @@ export type Tournament = {
   enable_plate?: boolean
   championship_size?: number
   plate_size?: number
+  /** Americano / Mexicano planned rounds */
+  social_rounds?: number
   /** SIMPLE = winner + optional points (default); BEST_OF_3 = set scoring */
   scoring_mode?: 'SIMPLE' | 'BEST_OF_3' | string
   /** SIMPLE: first to this many points (default 21) */
@@ -476,6 +478,10 @@ export const tournamentApi = {
   teams: (tournamentId: string) => api.get<TournamentTeam[]>(`/api/tournaments/${tournamentId}/teams`),
   generate: (tournamentId: string, data?: Record<string, unknown>) =>
     api.post(`/api/tournaments/${tournamentId}/generate`, data || {}),
+  socialNextRound: (tournamentId: string) =>
+    api.post<{ ok: boolean; round: number; matches: number; social_rounds: number }>(
+      `/api/tournaments/${tournamentId}/social-next-round`,
+    ),
   seedKnockout: (tournamentId: string) =>
     api.post(`/api/tournaments/${tournamentId}/seed-knockout`),
   swapBracketTeams: (

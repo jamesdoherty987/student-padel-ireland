@@ -160,7 +160,7 @@
   justify-content: center;
   min-height: 44px;
   padding: 0.55rem 1.1rem;
-  border-radius: 8px;
+  border-radius: var(--btn-radius, 12px);
   font-size: 0.9rem;
   font-weight: 600;
   border: 1px solid transparent;
@@ -1093,6 +1093,16 @@
     max-height: 36rem;
     overflow: hidden;
     padding-bottom: max(2.25rem, calc(1.25rem + env(safe-area-inset-bottom)));
+  }
+
+  @media (max-height: 520px) {
+    .lp-hero {
+      height: auto;
+      max-height: none;
+      min-height: min(100svh, 28rem);
+      align-items: center;
+      padding-bottom: max(4rem, calc(2.5rem + env(safe-area-inset-bottom)));
+    }
   }
 
   .lp-hero-poster,

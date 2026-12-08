@@ -1,68 +1,6 @@
 /* Shared create / edit tournament form (ModalShell). Loaded with the form so
    styles work on Tournaments, Admin, and Manage - not only ManageEvent.css. */
 
-.tf-steps {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.4rem;
-  margin: 0 0 1.1rem;
-}
-
-.tf-step {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  min-height: 44px;
-  padding: 0.35rem 0.45rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface, #f6f7f5);
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: default;
-}
-
-.tf-step.is-done {
-  cursor: pointer;
-  color: var(--court-deep);
-  background: rgba(11, 61, 46, 0.06);
-}
-
-.tf-step.is-active {
-  color: var(--court-deep);
-  border-color: var(--court-deep);
-  background: #fff;
-  box-shadow: 0 0 0 1px var(--court-deep);
-}
-
-.tf-step-num {
-  display: inline-grid;
-  place-items: center;
-  width: 1.35rem;
-  height: 1.35rem;
-  border-radius: 999px;
-  background: rgba(11, 61, 46, 0.12);
-  font-size: 0.75rem;
-}
-
-.tf-step.is-active .tf-step-num,
-.tf-step.is-done .tf-step-num {
-  background: var(--court-deep);
-  color: #fff;
-}
-
-.tf-step-label {
-  white-space: nowrap;
-}
-
-.tf-step-summary {
-  margin: 0 0 0.85rem;
-  font-size: 0.9rem;
-}
-
 .tf-step-actions {
   width: 100%;
   justify-content: space-between;
@@ -192,6 +130,91 @@
 .tf-optional {
   font-weight: 500;
   color: var(--muted);
+}
+
+.tf-format-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.55rem;
+  margin: 0 0 0.75rem;
+}
+
+.tf-format-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  min-height: 7.5rem;
+  padding: 0.75rem 0.8rem;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md, 12px);
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.tf-format-card:hover:not(:disabled) {
+  border-color: rgba(11, 61, 46, 0.45);
+  background: rgba(11, 61, 46, 0.03);
+}
+
+.tf-format-card.is-active {
+  border-color: var(--court-deep);
+  box-shadow: 0 0 0 1px var(--court-deep);
+  background: rgba(11, 61, 46, 0.05);
+}
+
+.tf-format-card:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.tf-format-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.35rem;
+  width: 100%;
+}
+
+.tf-format-card-label {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--court-deep);
+  line-height: 1.25;
+}
+
+.tf-format-card-tag {
+  flex-shrink: 0;
+  padding: 0.12rem 0.4rem;
+  border-radius: 4px;
+  background: rgba(11, 61, 46, 0.1);
+  color: var(--court-deep);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.tf-format-card-blurb {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.tf-format-card-meta {
+  margin-top: auto;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--court-deep);
+  opacity: 0.75;
+}
+
+.tf-format-hint {
+  margin: 0 0 0.85rem;
 }
 
 .tf-format-locked {

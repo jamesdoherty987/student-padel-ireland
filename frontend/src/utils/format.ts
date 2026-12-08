@@ -93,6 +93,12 @@ export function bracketFormatLabel(format?: string | null) {
       return 'Round robin'
     case 'STRAIGHT_KNOCKOUT':
       return 'Knockout'
+    case 'GROUP_STAGE':
+      return 'Groups only'
+    case 'AMERICANO':
+      return 'Americano'
+    case 'MEXICANO':
+      return 'Mexicano'
     case 'SWISS':
       return 'Swiss'
     case 'GROUP_KNOCKOUT':
@@ -117,6 +123,18 @@ export function bracketFormatHint(format?: string | null, enablePlate?: boolean)
   if (format === 'ROUND_ROBIN') {
     return 'Everyone plays everyone in the draw. Standings decide the winner - no knockout stage.'
   }
+  if (format === 'STRAIGHT_KNOCKOUT') {
+    return 'Single elimination from the first match. Byes are added automatically when the field isn’t a power of 2.'
+  }
+  if (format === 'GROUP_STAGE') {
+    return 'Split into pools and play within them. Standings decide each group — no knockout.'
+  }
+  if (format === 'AMERICANO') {
+    return 'Players enter alone. Partners and opponents rotate every round. Leaderboard ranks by points scored.'
+  }
+  if (format === 'MEXICANO') {
+    return 'Players enter alone. Each new round pairs by current ranking (1+4 vs 2+3 on each court).'
+  }
   if (enablePlate) {
     return 'Groups first, then a Cup knockout for the top finishers and a Shield knockout for the next tier.'
   }
@@ -127,6 +145,8 @@ export function bracketFormatHint(format?: string | null, enablePlate?: boolean)
 export function knockoutRoundBare(round: string) {
   if (!round) return 'Match'
   if (round.startsWith('GROUP_')) return `Group ${round.replace('GROUP_', '')}`
+  const socialRound = round.match(/^ROUND_(\d+)$/i)
+  if (socialRound) return `Round ${socialRound[1]}`
   const map: Record<string, string> = {
     ROUND_OF_64: 'Round of 64',
     ROUND_OF_32: 'Round of 32',
@@ -166,11 +186,13 @@ export function knockoutRoundLabel(round: string, stage?: string) {
   if (!round) {
     if (stage === 'PLATE') return 'Shield'
     if (stage === 'KNOCKOUT') return 'Cup'
+    if (stage === 'SOCIAL') return 'Social'
     return 'Match'
   }
   const base = knockoutRoundBare(round)
   if (stage === 'PLATE') return `Shield · ${base}`
   if (stage === 'KNOCKOUT') return `Cup · ${base}`
+  if (stage === 'SOCIAL') return base
   return base
 }
 
@@ -179,6 +201,7 @@ export function matchPathLabel(stage?: string | null) {
   if (stage === 'PLATE') return 'Shield'
   if (stage === 'KNOCKOUT') return 'Cup'
   if (stage === 'GROUP') return 'Groups'
+  if (stage === 'SOCIAL') return 'Social'
   return ''
 }
 
@@ -197,6 +220,8 @@ export function knockoutRoundOrder(round: string) {
     BRONZE: 70,
   }
   if (order[round] != null) return order[round]
+  const social = round.match(/^ROUND_(\d+)$/i)
+  if (social) return Number(social[1])
   const m = round.match(/^ROUND_OF_(\d+)$/)
   if (m) return 1000 - Number(m[1])
   return 500

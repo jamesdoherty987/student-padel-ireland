@@ -633,8 +633,16 @@ export default function ManageEventPage() {
       const sizes = d.group_sizes?.length ? ` · groups ${formatGroupSizes(d.group_sizes)}` : ''
       const byes = d.bye_slots ? ` · ${d.bye_slots} KO bye${d.bye_slots === 1 ? '' : 's'}` : ''
       const adjusted = d.advance_adjusted ? ' · advance adjusted for group sizes' : ''
-      if (activeFormat === 'ROUND_ROBIN' || groupsN === 0) {
+      if (activeFormat === 'AMERICANO' || activeFormat === 'MEXICANO') {
+        showToast(`Generated ${matchesN} social match${matchesN === 1 ? '' : 'es'}`)
+      } else if (activeFormat === 'STRAIGHT_KNOCKOUT') {
+        showToast(`Generated knockout draw · ${matchesN} match${matchesN === 1 ? '' : 'es'}${byes}`)
+      } else if (activeFormat === 'ROUND_ROBIN') {
         showToast(`Generated ${matchesN} round-robin match${matchesN === 1 ? '' : 'es'}`)
+      } else if (activeFormat === 'GROUP_STAGE') {
+        showToast(`Generated ${groupsN} groups · ${matchesN} matches${sizes}`)
+      } else if (groupsN === 0) {
+        showToast(`Generated ${matchesN} match${matchesN === 1 ? '' : 'es'}`)
       } else {
         showToast(`Generated ${groupsN} groups · ${matchesN} matches${sizes}${byes}${adjusted}`)
       }
@@ -904,6 +912,19 @@ export default function ManageEventPage() {
     onError: (err) => {
       deskPollPausedRef.current = false
       showToast(apiErrorMessage(err) || 'Couldn’t fill the knockout draw')
+    },
+  })
+
+  const socialNextRoundMut = useMutation({
+    mutationFn: () => tournamentApi.socialNextRound(tid!),
+    onSuccess: (res) => {
+      softRefreshAfterScore()
+      qc.invalidateQueries({ queryKey: ['standings'] })
+      const round = res.data?.round
+      showToast(round ? `Round ${round} scheduled` : 'Next round scheduled')
+    },
+    onError: (err) => {
+      showToast(apiErrorMessage(err) || 'Couldn’t generate the next round')
     },
   })
 
@@ -1801,6 +1822,11 @@ export default function ManageEventPage() {
       enablePlate: !!tournamentDetail?.enable_plate,
       championshipSize: tournamentDetail?.championship_size ?? 16,
       plateSize: tournamentDetail?.plate_size ?? 16,
+      socialRounds: tournamentDetail?.social_rounds ?? active.tournament.social_rounds ?? 8,
+      courts:
+        tournamentDetail?.number_of_courts ??
+        active.tournament.number_of_courts ??
+        4,
     })
   }, [
     active,
@@ -1810,6 +1836,8 @@ export default function ManageEventPage() {
     tournamentDetail?.enable_plate,
     tournamentDetail?.championship_size,
     tournamentDetail?.plate_size,
+    tournamentDetail?.social_rounds,
+    tournamentDetail?.number_of_courts,
     activeFormat,
   ])
   const incompleteDoubles = !isSingles
@@ -1820,16 +1848,19 @@ export default function ManageEventPage() {
           (team.needs_partner || (team.players?.length || team.player_names?.length || 0) < 2),
       ).length
     : 0
-  const canOpenGenerate = paidCount >= 2
+  const socialFormat =
+    activeFormat === 'AMERICANO' || activeFormat === 'MEXICANO'
+  const minGenerate = socialFormat ? 4 : 2
+  const canOpenGenerate = paidCount >= minGenerate
   const generateBlockedReason = (() => {
-    if (paidCount < 2) {
-      return `Need at least 2 paid ${isSingles ? 'players' : 'teams'} to generate (you have ${paidCount}).`
+    if (paidCount < minGenerate) {
+      return `Need at least ${minGenerate} paid ${isSingles || socialFormat ? 'players' : 'teams'} to generate (you have ${paidCount}).`
     }
     if (incompleteDoubles > 0) {
       return `${incompleteDoubles} paid team${incompleteDoubles === 1 ? ' is' : 's are'} missing a partner. Open Edit on those entries to add their email, or ask the captain to add one.`
     }
     if (drawPreview && !drawPreview.ok) {
-      return drawPreview.error || 'Draw settings look invalid - check group / plate sizes in Edit.'
+      return drawPreview.error || 'Draw settings look invalid - check group / Cup & Shield sizes in Edit.'
     }
     return null
   })()
@@ -1930,7 +1961,15 @@ export default function ManageEventPage() {
 
   const filteredMatches = useMemo(() => {
     const stageRank = (stage: string) =>
-      stage === 'KNOCKOUT' ? 0 : stage === 'PLATE' ? 1 : stage === 'GROUP' ? 2 : 3
+      stage === 'KNOCKOUT'
+        ? 0
+        : stage === 'PLATE'
+          ? 1
+          : stage === 'GROUP'
+            ? 2
+            : stage === 'SOCIAL'
+              ? 2
+              : 3
     const sorted = [...matches].sort((a, b) => {
       const sr = stageRank(a.stage) - stageRank(b.stage)
       if (sr !== 0) return sr
@@ -2002,6 +2041,35 @@ export default function ManageEventPage() {
       .filter((m) => m.stage === 'KNOCKOUT' || m.stage === 'PLATE')
       .every((m) => !m.team_a_id && !m.team_b_id)
   const needsKnockoutSeed = groupsFinished && knockoutSeatsEmpty
+
+  const socialMatches = useMemo(() => matches.filter((m) => m.stage === 'SOCIAL'), [matches])
+  const socialRoundNums = useMemo(() => {
+    const nums = new Set<number>()
+    for (const m of socialMatches) {
+      const raw = (m.round || '').replace(/^ROUND_/i, '')
+      const n = Number(raw)
+      if (Number.isFinite(n) && n > 0) nums.add(n)
+    }
+    return [...nums].sort((a, b) => a - b)
+  }, [socialMatches])
+  const currentSocialRound = socialRoundNums.length ? Math.max(...socialRoundNums) : 0
+  const plannedSocialRounds =
+    tournamentDetail?.social_rounds || active?.tournament.social_rounds || 8
+  const currentSocialRoundMatches = useMemo(
+    () => socialMatches.filter((m) => m.round === `ROUND_${currentSocialRound}`),
+    [socialMatches, currentSocialRound],
+  )
+  const currentSocialRoundDone =
+    currentSocialRoundMatches.length > 0 &&
+    currentSocialRoundMatches.every(
+      (m) =>
+        m.status === 'COMPLETED' || m.status === 'WALKOVER' || m.status === 'CANCELLED',
+    )
+  const canGenerateMexicanoNext =
+    activeFormat === 'MEXICANO' &&
+    currentSocialRound > 0 &&
+    currentSocialRound < plannedSocialRounds &&
+    currentSocialRoundDone
 
   useEffect(() => {
     if (matchView === 'bracket' && !hasKnockoutMatches) {
@@ -3836,6 +3904,26 @@ export default function ManageEventPage() {
                     disabled={seedKnockoutMut.isPending || !tid}
                   >
                     {seedKnockoutMut.isPending ? 'Filling…' : 'Fill Cup / Shield now'}
+                  </button>
+                </div>
+              ) : null}
+
+              {canGenerateMexicanoNext ? (
+                <div className="org-control-banner is-prep" role="status">
+                  <strong>Next Mexicano round</strong>
+                  <p>
+                    Round {currentSocialRound} is finished. Generate round {currentSocialRound + 1}{' '}
+                    from the current leaderboard (1+4 vs 2+3 on each court).
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => socialNextRoundMut.mutate()}
+                    disabled={socialNextRoundMut.isPending || !tid}
+                  >
+                    {socialNextRoundMut.isPending
+                      ? 'Scheduling…'
+                      : `Generate round ${currentSocialRound + 1}`}
                   </button>
                 </div>
               ) : null}

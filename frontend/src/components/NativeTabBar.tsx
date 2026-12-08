@@ -42,25 +42,25 @@ export default function NativeTabBar() {
   const profileTo = user ? `/players/${user.id}` : '/login'
   const onOwnProfile = Boolean(user && pathname === `/players/${user.id}`)
   const onOtherProfile = pathname.startsWith('/players/') && !onOwnProfile
-  const onTournaments =
+  const onPlay =
     pathname.startsWith('/tournaments') || pathname.startsWith('/t/') || pathname.startsWith('/join')
   const onFriends = pathname.startsWith('/community')
   const onRankings = pathname.startsWith('/rankings') || onOtherProfile
-  const onAccount =
+  const onYou =
     onOwnProfile || pathname.startsWith('/manage') || pathname.startsWith('/admin')
 
   return (
     <nav className="native-tab-bar" aria-label="Main">
       <NavLink
         to="/tournaments"
-        className={() => `native-tab ${onTournaments ? 'is-active' : ''}`}
+        className={() => `native-tab ${onPlay ? 'is-active' : ''}`}
         onClick={() => void hapticLight()}
         end={false}
       >
         <span className="native-tab-icon" aria-hidden>
           <i className="fas fa-trophy" />
         </span>
-        <span>Tournaments</span>
+        <span>Play</span>
       </NavLink>
       <NavLink
         to="/community"
@@ -84,13 +84,13 @@ export default function NativeTabBar() {
       </NavLink>
       <NavLink
         to={profileTo}
-        className={() => `native-tab ${onAccount ? 'is-active' : ''}`}
+        className={() => `native-tab ${onYou ? 'is-active' : ''}`}
         onClick={() => void hapticLight()}
       >
         <span className="native-tab-icon" aria-hidden>
           <i className="fas fa-user" />
         </span>
-        <span>Account</span>
+        <span>You</span>
       </NavLink>
     </nav>
   )

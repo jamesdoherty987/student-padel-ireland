@@ -680,19 +680,26 @@ html.native-app .btn-xs {
   align-items: center;
   justify-content: center;
   margin: 0;
-  padding: 0.35rem 0.7rem;
-  min-height: 34px;
+  padding: 0.55rem 0.85rem;
+  min-height: 44px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--white);
   color: var(--court-deep);
   font-family: inherit;
-  font-size: 0.78rem;
-  font-weight: 650;
+  font-size: 0.82rem;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+}
+
+.form-success {
+  color: var(--success, #1a7a4c);
+  font-size: 0.92rem;
+  font-weight: 500;
+  margin-bottom: 0.75rem;
 }
 
 .btn-have-code-short {
@@ -709,9 +716,9 @@ html.native-app .btn-xs {
 }
 
 .btn-header-compact {
-  min-height: 34px;
-  padding: 0.35rem 0.7rem;
-  font-size: 0.78rem;
+  min-height: 44px;
+  padding: 0.5rem 0.85rem;
+  font-size: 0.82rem;
 }
 
 .page-sub {
@@ -1367,9 +1374,9 @@ html.native-app .btn-xs {
   }
 
   .btn-have-code {
-    padding: 0.3rem 0.55rem;
-    min-height: 32px;
-    font-size: 0.72rem;
+    padding: 0.5rem 0.75rem;
+    min-height: 44px;
+    font-size: 0.8rem;
   }
 
   .btn-have-code-full {
@@ -1381,9 +1388,9 @@ html.native-app .btn-xs {
   }
 
   .btn-header-compact {
-    min-height: 32px;
-    padding: 0.3rem 0.55rem;
-    font-size: 0.72rem;
+    min-height: 44px;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8rem;
   }
 
   .page-title {

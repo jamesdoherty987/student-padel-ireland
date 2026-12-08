@@ -1,10 +1,16 @@
 import { Link } from 'react-router-dom'
 import FormatDrawPreview from './FormatDrawPreview'
+import FormatPresetPicker from './FormatPresetPicker'
 import NumberInput from './NumberInput'
 import RegistrationFieldsEditor, {
   type RegistrationFieldDraft,
 } from './RegistrationFieldsEditor'
-import { tournamentFormatSummary } from '../utils/format'
+import { bracketFormatHint, tournamentFormatSummary } from '../utils/format'
+import {
+  isGroupKnockoutFormat,
+  isSocialFormat,
+  presetIdFromForm,
+} from '../utils/tournamentFormats'
 import {
   clampPointsToWin,
   defaultBestOf3RulesText,
@@ -44,6 +50,8 @@ export type TournamentFormState = {
   /** Lunch gap when generating (empty start or 0 mins = off) */
   lunch_break_start: string
   lunch_break_minutes: number
+  /** Americano / Mexicano planned rounds */
+  social_rounds: number
 }
 
 export type TournamentFormSection =
@@ -97,9 +105,16 @@ export default function TournamentFormFields({
   onRegistrationFieldsChange,
   sections = ALL_SECTIONS,
 }: Props) {
-  const singles = form.play_format === 'SINGLES'
+  const social = isSocialFormat(form.format)
+  const singles = social || form.play_format === 'SINGLES'
   const entryUnit = singles ? 'player' : 'doubles team'
-  const isGroupKnockout = form.format === 'GROUP_KNOCKOUT'
+  const isGroupKnockout = isGroupKnockoutFormat(form.format)
+  const isGroupStage = form.format === 'GROUP_STAGE'
+  const showGroupSettings = isGroupKnockout || isGroupStage
+  const presetId = presetIdFromForm(form.format, form.enable_plate)
+  const cupShieldPreset = presetId === 'cup_shield'
+  /** Mexicano can raise the planned round cap after the draw exists. */
+  const socialRoundsLocked = formatLocked && form.format !== 'MEXICANO'
   const show = (s: TournamentFormSection) => sections.includes(s)
 
   return (
@@ -151,51 +166,59 @@ export default function TournamentFormFields({
       {show('format') && (
       <section className="tf-section">
         <h3 className="tf-section-title">Format</h3>
+        <p className="tf-section-lead form-hint" style={{ marginTop: 0 }}>
+          Pick a preset — settings below adjust to match.
+        </p>
 
         {formatLocked ? (
           <div className="tf-format-locked">
             <strong>{tournamentFormatSummary(form.play_format, form.format)}</strong>
+            <p className="form-hint" style={{ margin: '0.35rem 0 0' }}>
+              {bracketFormatHint(form.format, form.enable_plate)}
+            </p>
             <small className="form-hint">Format locked after the draw exists.</small>
           </div>
         ) : (
           <>
-            <div className="form-group">
-              <label className="form-label" htmlFor="tf-play-format">
-                Singles or doubles
-              </label>
-              <select
-                id="tf-play-format"
-                className="form-select"
-                value={form.play_format}
-                onChange={(e) => onChange({ play_format: e.target.value })}
-              >
-                <option value="DOUBLES">Doubles (pairs)</option>
-                <option value="SINGLES">Singles (1v1)</option>
-              </select>
-            </div>
+            <FormatPresetPicker form={form} onChange={onChange} disabled={formatLocked} />
+            <p className="form-hint tf-format-hint">{bracketFormatHint(form.format, form.enable_plate)}</p>
 
-            <div className="form-group">
-              <label className="form-label" htmlFor="tf-format">
-                Bracket format
-              </label>
-              <select
-                id="tf-format"
-                className="form-select"
-                value={form.format}
-                onChange={(e) => onChange({ format: e.target.value })}
-              >
-                <option value="GROUP_KNOCKOUT">Groups then knockout</option>
-                <option value="ROUND_ROBIN">Round robin</option>
-              </select>
-            </div>
+            {!social ? (
+              <div className="form-group">
+                <label className="form-label" htmlFor="tf-play-format">
+                  Singles or doubles
+                </label>
+                <div className="pe-seg" role="group" aria-label="Play format">
+                  <button
+                    type="button"
+                    id="tf-play-format"
+                    className={`pe-seg-btn${form.play_format === 'DOUBLES' ? ' is-active' : ''}`}
+                    onClick={() => onChange({ play_format: 'DOUBLES' })}
+                  >
+                    Doubles
+                  </button>
+                  <button
+                    type="button"
+                    className={`pe-seg-btn${form.play_format === 'SINGLES' ? ' is-active' : ''}`}
+                    onClick={() => onChange({ play_format: 'SINGLES' })}
+                  >
+                    Singles
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="form-hint" style={{ marginTop: '0.75rem' }}>
+                Players register individually — partners are assigned each round.
+              </p>
+            )}
           </>
         )}
 
-        {isGroupKnockout && (
-          <div className="tf-advanced">
+        <div className="tf-advanced">
+          {showGroupSettings ? (
             <div className="form-group">
               <label className="form-label" htmlFor="tf-group-size">
-                Teams per group
+                {singles ? 'Players' : 'Teams'} per group
               </label>
               <NumberInput
                 id="tf-group-size"
@@ -208,138 +231,175 @@ export default function TournamentFormFields({
                 disabled={formatLocked}
               />
             </div>
+          ) : null}
 
-            <div className="form-group" style={{ marginTop: '0.75rem' }}>
-              <label className="form-label" htmlFor="tf-scoring-mode">
-                Match scoring
+          {social ? (
+            <div className="form-group" style={{ marginTop: showGroupSettings ? '0.75rem' : 0 }}>
+              <label className="form-label" htmlFor="tf-social-rounds">
+                Rounds
               </label>
-              <select
-                id="tf-scoring-mode"
-                className="form-select"
-                value={form.scoring_mode === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE'}
-                disabled={formatLocked}
-                onChange={(e) => {
-                  const mode = e.target.value
-                  const pts = clampPointsToWin(form.points_to_win)
-                  if (mode === 'BEST_OF_3') {
-                    onChange({ scoring_mode: mode })
-                    return
-                  }
-                  onChange({
-                    scoring_mode: 'SIMPLE',
-                    points_to_win: pts,
-                    rules: defaultMatchRulesText(form.match_duration_minutes, pts),
-                  })
-                }}
-              >
-                <option value="SIMPLE">
-                  First to {clampPointsToWin(form.points_to_win)} points
-                </option>
-                <option value="BEST_OF_3">Best of 3 sets</option>
-              </select>
-            </div>
-
-            {form.scoring_mode !== 'BEST_OF_3' ? (
-              <div className="form-group" style={{ marginTop: '0.65rem' }}>
-                <label className="form-label" htmlFor="tf-points-to-win">
-                  First to (points)
-                </label>
-                <NumberInput
-                  id="tf-points-to-win"
-                  className="form-input"
-                  min={5}
-                  max={99}
-                  emptyValue={21}
-                  value={clampPointsToWin(form.points_to_win)}
-                  onValueChange={(n) => {
-                    const pts = clampPointsToWin(n)
-                    const mins = form.match_duration_minutes || 20
-                    const prevDefault = defaultMatchRulesText(mins, form.points_to_win)
-                    const patch: Partial<TournamentFormState> = { points_to_win: pts }
-                    // Keep rules in sync when still using the generated default text
-                    if (!form.rules.trim() || form.rules.trim() === prevDefault.trim()) {
-                      patch.rules = defaultMatchRulesText(mins, pts)
-                    }
-                    onChange(patch)
-                  }}
-                  disabled={formatLocked}
-                />
-                <p className="form-hint">
-                  Players play to this score (win by 2 near the end). Common: 21 or 15.
-                </p>
-              </div>
-            ) : null}
-
-            <label className="tf-check" style={{ marginTop: '0.5rem' }}>
-              <input
-                type="checkbox"
-                checked={form.enable_plate}
-                disabled={formatLocked}
-                onChange={(e) => onChange({ enable_plate: e.target.checked })}
+              <NumberInput
+                id="tf-social-rounds"
+                className="form-input"
+                min={1}
+                max={32}
+                emptyValue={8}
+                value={form.social_rounds || 8}
+                onValueChange={(n) => onChange({ social_rounds: n })}
+                disabled={socialRoundsLocked}
               />
-              <span>Cup + Shield</span>
+              <p className="form-hint">
+                {form.format === 'MEXICANO'
+                  ? formatLocked
+                    ? 'Raise this to allow more rounds from Manage after the current round finishes.'
+                    : 'Round 1 is generated with the draw. Add later rounds from Manage as scores come in.'
+                  : 'All rounds are scheduled when you generate the draw.'}
+              </p>
+            </div>
+          ) : null}
+
+          <div className="form-group" style={{ marginTop: '0.75rem' }}>
+            <label className="form-label" htmlFor="tf-scoring-mode">
+              Match scoring
             </label>
-
-            {form.enable_plate ? (
-              <div className="admin-form-row admin-form-row-2">
-                <div className="form-group">
-                  <label className="form-label" htmlFor="tf-champ-size">
-                    Cup bracket
-                  </label>
-                  <select
-                    id="tf-champ-size"
-                    className="form-select"
-                    value={form.championship_size}
-                    disabled={formatLocked}
-                    onChange={(e) => onChange({ championship_size: Number(e.target.value) })}
-                  >
-                    {[4, 8, 16, 32].map((n) => (
-                      <option key={n} value={n}>
-                        {n} teams
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label className="form-label" htmlFor="tf-plate-size">
-                    Shield bracket
-                  </label>
-                  <select
-                    id="tf-plate-size"
-                    className="form-select"
-                    value={form.plate_size}
-                    disabled={formatLocked}
-                    onChange={(e) => onChange({ plate_size: Number(e.target.value) })}
-                  >
-                    {[4, 8, 16, 32].map((n) => (
-                      <option key={n} value={n}>
-                        {n} teams
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <div className="form-group">
-                <label className="form-label" htmlFor="tf-advance">
-                  Advance to knockout per group
-                </label>
-                <NumberInput
-                  id="tf-advance"
-                  className="form-input"
-                  min={1}
-                  max={4}
-                  emptyValue={2}
-                  value={form.teams_advance_per_group}
-                  onValueChange={(n) => onChange({ teams_advance_per_group: n })}
-                  disabled={formatLocked}
-                />
-              </div>
-            )}
+            <select
+              id="tf-scoring-mode"
+              className="form-select"
+              value={form.scoring_mode === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE'}
+              disabled={formatLocked}
+              onChange={(e) => {
+                const mode = e.target.value
+                const pts = clampPointsToWin(form.points_to_win)
+                if (mode === 'BEST_OF_3') {
+                  onChange({ scoring_mode: mode })
+                  return
+                }
+                onChange({
+                  scoring_mode: 'SIMPLE',
+                  points_to_win: pts,
+                  rules: defaultMatchRulesText(form.match_duration_minutes, pts),
+                })
+              }}
+            >
+              <option value="SIMPLE">
+                First to {clampPointsToWin(form.points_to_win)} points
+              </option>
+              <option value="BEST_OF_3">Best of 3 sets</option>
+            </select>
           </div>
-        )}
 
-        {isGroupKnockout && <FormatDrawPreview form={form} />}
+          {form.scoring_mode !== 'BEST_OF_3' ? (
+            <div className="form-group" style={{ marginTop: '0.65rem' }}>
+              <label className="form-label" htmlFor="tf-points-to-win">
+                First to (points)
+              </label>
+              <NumberInput
+                id="tf-points-to-win"
+                className="form-input"
+                min={5}
+                max={99}
+                emptyValue={21}
+                value={clampPointsToWin(form.points_to_win)}
+                onValueChange={(n) => {
+                  const pts = clampPointsToWin(n)
+                  const mins = form.match_duration_minutes || 20
+                  const prevDefault = defaultMatchRulesText(mins, form.points_to_win)
+                  const patch: Partial<TournamentFormState> = { points_to_win: pts }
+                  if (!form.rules.trim() || form.rules.trim() === prevDefault.trim()) {
+                    patch.rules = defaultMatchRulesText(mins, pts)
+                  }
+                  onChange(patch)
+                }}
+                disabled={formatLocked}
+              />
+              <p className="form-hint">
+                {social
+                  ? 'Leaderboard ranks by points scored. Common: 21 or 16.'
+                  : 'Players play to this score (win by 2 near the end). Common: 21 or 15.'}
+              </p>
+            </div>
+          ) : null}
+
+          {isGroupKnockout ? (
+            <>
+              {!cupShieldPreset ? (
+                <label className="tf-check" style={{ marginTop: '0.5rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={form.enable_plate}
+                    disabled={formatLocked}
+                    onChange={(e) => onChange({ enable_plate: e.target.checked })}
+                  />
+                  <span>
+                    Cup + Shield
+                    <span className="form-hint">
+                      Or pick the Cup + Shield preset above for the same setup.
+                    </span>
+                  </span>
+                </label>
+              ) : null}
+
+              {form.enable_plate ? (
+                <div className="admin-form-row admin-form-row-2" style={{ marginTop: cupShieldPreset ? '0.5rem' : 0 }}>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="tf-champ-size">
+                      Cup bracket
+                    </label>
+                    <select
+                      id="tf-champ-size"
+                      className="form-select"
+                      value={form.championship_size}
+                      disabled={formatLocked}
+                      onChange={(e) => onChange({ championship_size: Number(e.target.value) })}
+                    >
+                      {[4, 8, 16, 32].map((n) => (
+                        <option key={n} value={n}>
+                          {n} teams
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="tf-plate-size">
+                      Shield bracket
+                    </label>
+                    <select
+                      id="tf-plate-size"
+                      className="form-select"
+                      value={form.plate_size}
+                      disabled={formatLocked}
+                      onChange={(e) => onChange({ plate_size: Number(e.target.value) })}
+                    >
+                      {[4, 8, 16, 32].map((n) => (
+                        <option key={n} value={n}>
+                          {n} teams
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div className="form-group">
+                  <label className="form-label" htmlFor="tf-advance">
+                    Advance to knockout per group
+                  </label>
+                  <NumberInput
+                    id="tf-advance"
+                    className="form-input"
+                    min={1}
+                    max={4}
+                    emptyValue={2}
+                    value={form.teams_advance_per_group}
+                    onValueChange={(n) => onChange({ teams_advance_per_group: n })}
+                    disabled={formatLocked}
+                  />
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
+
+        <FormatDrawPreview form={form} />
       </section>
       )}
 

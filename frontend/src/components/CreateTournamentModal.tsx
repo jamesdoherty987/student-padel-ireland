@@ -41,13 +41,14 @@ function defaultForm(): TournamentFormState {
     rules: defaultMatchRulesText(20, 21),
     group_size: 4,
     teams_advance_per_group: 2,
-    enable_plate: true,
+    enable_plate: false,
     scoring_mode: 'SIMPLE',
     points_to_win: 21,
     lunch_break_start: '',
     lunch_break_minutes: 0,
     championship_size: 16,
     plate_size: 16,
+    social_rounds: 8,
   }
 }
 
@@ -61,6 +62,12 @@ function validateForm(form: TournamentFormState): string | null {
   if (!form.venue.trim()) return 'Enter a venue'
   if (!form.event_date) return 'Pick an event date'
   if (!form.start_time) return 'Pick a start time'
+  if (
+    (form.format === 'AMERICANO' || form.format === 'MEXICANO') &&
+    form.max_teams < 4
+  ) {
+    return 'Americano / Mexicano need at least 4 players'
+  }
   if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate) {
     const need = form.championship_size + form.plate_size
     if (need > form.max_teams) {
@@ -149,13 +156,17 @@ export default function CreateTournamentModal({ onClose, onCreated, onToast }: P
         refunds_on_withdrawal: form.refunds_on_withdrawal,
         max_teams: form.max_teams,
         format: form.format,
-        play_format: form.play_format,
+        play_format:
+          form.format === 'AMERICANO' || form.format === 'MEXICANO'
+            ? 'SINGLES'
+            : form.play_format,
         match_duration_minutes: form.match_duration_minutes,
         group_size: form.group_size,
         teams_advance_per_group: form.teams_advance_per_group,
-        enable_plate: form.enable_plate,
+        enable_plate: form.format === 'GROUP_KNOCKOUT' ? form.enable_plate : false,
         championship_size: form.championship_size,
         plate_size: form.plate_size,
+        social_rounds: form.social_rounds || 8,
         scoring_mode: form.scoring_mode === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE',
         points_to_win: form.points_to_win,
         lunch_break_start:

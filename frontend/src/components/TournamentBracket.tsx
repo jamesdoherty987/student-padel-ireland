@@ -236,7 +236,7 @@ export default function TournamentBracket({
   const title = isPlate ? 'Shield' : 'Cup'
   const lead = isPlate ? 'Consolation path to the Shield final.' : 'Path to the Cup final.'
   const tabsLabel = isPlate ? 'Shield rounds' : 'Cup rounds'
-  const championLabel = isPlate ? 'Plate champion' : 'Champion'
+  const championLabel = isPlate ? 'Shield champion' : 'Champion'
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')

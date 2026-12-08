@@ -195,13 +195,17 @@ export default function RankingsPage() {
     <div className="app-shell">
       <NavBar />
       <main className="page">
-        <h1 className="page-title">Ireland rankings</h1>
-        <p className="page-sub">
+        <h1 className="page-title">Rankings</h1>
+        <p className="page-sub page-sub-tight">
           {scope === 'events'
             ? selectedEvent
               ? `Players from ${selectedEvent.name}, ordered by rating.`
-              : 'Players from tournaments you’re entered in, ordered by rating.'
-            : 'Rating points from confirmed tournament matches. New players start at 1500.'}
+              : 'Players from events you’re in, ordered by rating.'
+            : scope === 'friends'
+              ? 'Your friends, ordered by rating.'
+              : scope === 'university'
+                ? 'Players from your university, ordered by rating.'
+                : 'Ireland student padel ratings from confirmed matches.'}
         </p>
 
         <div className="tour-toolbar">
@@ -280,9 +284,11 @@ export default function RankingsPage() {
         {listError && (
           <div className="empty-state">
             <p>Could not load rankings.</p>
-            <button type="button" className="btn btn-ghost" style={{ marginTop: 12 }} onClick={listRefetch}>
-              Retry
-            </button>
+            <div className="header-actions">
+              <button type="button" className="btn btn-ghost" onClick={listRefetch}>
+                Retry
+              </button>
+            </div>
           </div>
         )}
 
@@ -302,7 +308,7 @@ export default function RankingsPage() {
                 </button>
               ) : (
                 <Link to="/tournaments" className="btn btn-primary">
-                  Browse tournaments
+                  Go to Play
                 </Link>
               )}
               <button type="button" className="btn btn-ghost" onClick={() => setScopeAndUrl('all')}>
@@ -351,7 +357,7 @@ export default function RankingsPage() {
             <p>No ranked players yet. Finish a tournament match to appear here.</p>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 12, flexWrap: 'wrap' }}>
               <Link to="/tournaments" className="btn btn-primary">
-                Browse tournaments
+                Go to Play
               </Link>
               <Link to="/join" className="btn btn-ghost">
                 Join with a code
@@ -403,14 +409,11 @@ export default function RankingsPage() {
         {!listLoading && !scopeLoading && !listError && scope === 'friends' && friendsQ.isError && (
           <div className="empty-state">
             <p>Could not load your friends list.</p>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ marginTop: 12 }}
-              onClick={() => void friendsQ.refetch()}
-            >
-              Retry
-            </button>
+            <div className="header-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => void friendsQ.refetch()}>
+                Retry
+              </button>
+            </div>
           </div>
         )}
 

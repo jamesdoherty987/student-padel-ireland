@@ -2,9 +2,13 @@ import { useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { confirmDialog } from './ConfirmDialog'
+import FormatPresetPicker from './FormatPresetPicker'
 import ModalShell from './ModalShell'
 import NumberInput from './NumberInput'
+import type { TournamentFormState } from './TournamentFormFields'
 import { apiErrorMessage, tournamentApi } from '../services/api'
+import { bracketFormatHint } from '../utils/format'
+import { isGroupKnockoutFormat, isSocialFormat } from '../utils/tournamentFormats'
 import { clampPointsToWin, defaultMatchRulesText } from '../utils/matchRules'
 import './TournamentForm.css'
 
@@ -20,7 +24,7 @@ type FormState = {
   event_date: string
   start_time: string
   play_format: 'DOUBLES' | 'SINGLES'
-  format: 'GROUP_KNOCKOUT' | 'ROUND_ROBIN'
+  format: string
   number_of_courts: number
   max_teams: number
   match_duration_minutes: number
@@ -31,6 +35,7 @@ type FormState = {
   plate_size: number
   scoring_mode: 'SIMPLE' | 'BEST_OF_3'
   points_to_win: number
+  social_rounds: number
   rules: string
 }
 
@@ -53,7 +58,21 @@ function defaultForm(): FormState {
     plate_size: 8,
     scoring_mode: 'SIMPLE',
     points_to_win: 21,
+    social_rounds: 8,
     rules: 'Friendly private event. Agree scoring with your group on the day.',
+  }
+}
+
+function toPickerForm(form: FormState): TournamentFormState {
+  return {
+    ...form,
+    registration_deadline: '',
+    entry_fee_euros: 0,
+    pay_on_arrival: true,
+    refunds_on_withdrawal: true,
+    description: '',
+    lunch_break_start: '',
+    lunch_break_minutes: 0,
   }
 }
 
@@ -69,6 +88,9 @@ function validate(form: FormState): string | null {
   if (!form.event_date) return 'Pick a date'
   if (!form.start_time) return 'Pick a start time'
   if (form.max_teams < 2) return 'Need at least 2 entries'
+  if (isSocialFormat(form.format) && form.max_teams < 4) {
+    return 'Americano / Mexicano need at least 4 players'
+  }
   if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate) {
     const need = form.championship_size + form.plate_size
     if (need > form.max_teams) {
@@ -138,13 +160,14 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
         refunds_on_withdrawal: true,
         max_teams: form.max_teams,
         format: form.format,
-        play_format: form.play_format,
+        play_format: isSocialFormat(form.format) ? 'SINGLES' : form.play_format,
         match_duration_minutes: form.match_duration_minutes,
         group_size: form.group_size,
         teams_advance_per_group: form.teams_advance_per_group,
         enable_plate: form.format === 'GROUP_KNOCKOUT' ? form.enable_plate : false,
         championship_size: powerOfTwoBracket(form.championship_size),
         plate_size: powerOfTwoBracket(form.plate_size),
+        social_rounds: form.social_rounds || 8,
         scoring_mode: form.scoring_mode,
         points_to_win: form.points_to_win,
         is_official: false,
@@ -187,8 +210,9 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
     }
   }
 
-  const singles = form.play_format === 'SINGLES'
-  const isGroupKnockout = form.format === 'GROUP_KNOCKOUT'
+  const social = isSocialFormat(form.format)
+  const singles = social || form.play_format === 'SINGLES'
+  const isGroupKnockout = isGroupKnockoutFormat(form.format)
 
   return (
     <ModalShell
@@ -298,23 +322,48 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
         </section>
 
         <section className="tf-section">
-          <h3 className="tf-section-title">Play</h3>
-          <div className="pe-seg" role="group" aria-label="Play format">
-            <button
-              type="button"
-              className={`pe-seg-btn${form.play_format === 'DOUBLES' ? ' is-active' : ''}`}
-              onClick={() => patch({ play_format: 'DOUBLES' })}
-            >
-              Doubles
-            </button>
-            <button
-              type="button"
-              className={`pe-seg-btn${form.play_format === 'SINGLES' ? ' is-active' : ''}`}
-              onClick={() => patch({ play_format: 'SINGLES' })}
-            >
-              Singles
-            </button>
-          </div>
+          <h3 className="tf-section-title">Format</h3>
+          <FormatPresetPicker
+            form={toPickerForm(form)}
+            onChange={(next) =>
+              patch({
+                ...next,
+                play_format:
+                  next.play_format === 'SINGLES' || next.play_format === 'DOUBLES'
+                    ? next.play_format
+                    : form.play_format,
+                scoring_mode:
+                  next.scoring_mode === 'BEST_OF_3' || next.scoring_mode === 'SIMPLE'
+                    ? next.scoring_mode
+                    : form.scoring_mode,
+              })
+            }
+          />
+          <p className="form-hint" style={{ marginTop: '0.65rem' }}>
+            {bracketFormatHint(form.format, form.enable_plate)}
+          </p>
+          {!social ? (
+            <div className="pe-seg" role="group" aria-label="Play format" style={{ marginTop: '0.85rem' }}>
+              <button
+                type="button"
+                className={`pe-seg-btn${form.play_format === 'DOUBLES' ? ' is-active' : ''}`}
+                onClick={() => patch({ play_format: 'DOUBLES' })}
+              >
+                Doubles
+              </button>
+              <button
+                type="button"
+                className={`pe-seg-btn${form.play_format === 'SINGLES' ? ' is-active' : ''}`}
+                onClick={() => patch({ play_format: 'SINGLES' })}
+              >
+                Singles
+              </button>
+            </div>
+          ) : (
+            <p className="form-hint" style={{ marginTop: '0.65rem' }}>
+              Players register alone — partners rotate each round.
+            </p>
+          )}
           <div className="pe-row" style={{ marginTop: '0.85rem' }}>
             <div className="form-group">
               <label className="form-label" htmlFor="pe-courts">
@@ -357,24 +406,7 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
           </button>
           {showMore && (
             <div className="pe-more-body">
-              <div className="form-group">
-                <label className="form-label" htmlFor="pe-format">
-                  Format
-                </label>
-                <select
-                  id="pe-format"
-                  className="form-select"
-                  value={form.format}
-                  onChange={(e) =>
-                    patch({ format: e.target.value as 'GROUP_KNOCKOUT' | 'ROUND_ROBIN' })
-                  }
-                >
-                  <option value="GROUP_KNOCKOUT">Groups then knockout</option>
-                  <option value="ROUND_ROBIN">Round robin</option>
-                </select>
-              </div>
-
-              {isGroupKnockout && (
+              {(isGroupKnockout || form.format === 'GROUP_STAGE') && (
                 <>
                   <div className="pe-row">
                     <div className="form-group">
@@ -390,69 +422,92 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
                         onValueChange={(n) => patch({ group_size: n })}
                       />
                     </div>
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="pe-advance">
-                        Advance / group
-                      </label>
-                      <NumberInput
-                        id="pe-advance"
-                        className="form-input"
-                        value={form.teams_advance_per_group}
-                        min={1}
-                        max={4}
-                        onValueChange={(n) => patch({ teams_advance_per_group: n })}
-                        disabled={form.enable_plate}
-                      />
-                    </div>
+                    {isGroupKnockout && !form.enable_plate ? (
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="pe-advance">
+                          Advance / group
+                        </label>
+                        <NumberInput
+                          id="pe-advance"
+                          className="form-input"
+                          value={form.teams_advance_per_group}
+                          min={1}
+                          max={4}
+                          onValueChange={(n) => patch({ teams_advance_per_group: n })}
+                        />
+                      </div>
+                    ) : null}
                   </div>
-                  <label className="tf-check">
-                    <input
-                      type="checkbox"
-                      checked={form.enable_plate}
-                      onChange={(e) => patch({ enable_plate: e.target.checked })}
-                    />
-                    <span>Cup + Shield brackets</span>
-                  </label>
-                  {form.enable_plate && (
-                    <div className="pe-row">
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="pe-champ">
-                          Cup
+                  {isGroupKnockout ? (
+                    <>
+                      {!form.enable_plate ? (
+                        <label className="tf-check">
+                          <input
+                            type="checkbox"
+                            checked={form.enable_plate}
+                            onChange={(e) => patch({ enable_plate: e.target.checked })}
+                          />
+                          <span>Cup + Shield brackets</span>
                         </label>
-                        <select
-                          id="pe-champ"
-                          className="form-select"
-                          value={form.championship_size}
-                          onChange={(e) => patch({ championship_size: Number(e.target.value) })}
-                        >
-                          {[4, 8, 16, 32].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label" htmlFor="pe-plate">
-                          Shield
-                        </label>
-                        <select
-                          id="pe-plate"
-                          className="form-select"
-                          value={form.plate_size}
-                          onChange={(e) => patch({ plate_size: Number(e.target.value) })}
-                        >
-                          {[4, 8, 16, 32].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  )}
+                      ) : null}
+                      {form.enable_plate && (
+                        <div className="pe-row">
+                          <div className="form-group">
+                            <label className="form-label" htmlFor="pe-champ">
+                              Cup
+                            </label>
+                            <select
+                              id="pe-champ"
+                              className="form-select"
+                              value={form.championship_size}
+                              onChange={(e) => patch({ championship_size: Number(e.target.value) })}
+                            >
+                              {[4, 8, 16, 32].map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="form-group">
+                            <label className="form-label" htmlFor="pe-plate">
+                              Shield
+                            </label>
+                            <select
+                              id="pe-plate"
+                              className="form-select"
+                              value={form.plate_size}
+                              onChange={(e) => patch({ plate_size: Number(e.target.value) })}
+                            >
+                              {[4, 8, 16, 32].map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : null}
                 </>
               )}
+
+              {social ? (
+                <div className="form-group">
+                  <label className="form-label" htmlFor="pe-rounds">
+                    Rounds
+                  </label>
+                  <NumberInput
+                    id="pe-rounds"
+                    className="form-input"
+                    value={form.social_rounds}
+                    min={1}
+                    max={32}
+                    onValueChange={(n) => patch({ social_rounds: n })}
+                  />
+                </div>
+              ) : null}
 
               <div className="pe-row">
                 <div className="form-group">

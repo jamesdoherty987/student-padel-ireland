@@ -1004,7 +1004,7 @@ export default function PlayerLivePage() {
                 {isFetching ? 'Retrying…' : 'Retry'}
               </button>
               <Link to="/tournaments" className="btn btn-ghost">
-                Tournaments
+                Play
               </Link>
             </div>
           </div>
@@ -1085,9 +1085,14 @@ export default function PlayerLivePage() {
   const liveMatches = (data.live_matches || []) as Match[]
   const calledMatches = (data.called_matches || []) as Match[]
   const standings = standingsPreview
+  const formatUpper = (t.format || 'GROUP_KNOCKOUT').toUpperCase()
   const showQualBadges =
     standings.length > 0 &&
-    (t.format || 'GROUP_KNOCKOUT').toUpperCase() !== 'ROUND_ROBIN'
+    formatUpper !== 'ROUND_ROBIN' &&
+    formatUpper !== 'GROUP_STAGE' &&
+    formatUpper !== 'AMERICANO' &&
+    formatUpper !== 'MEXICANO' &&
+    formatUpper !== 'STRAIGHT_KNOCKOUT'
   const announcements = (data.announcements || []) as LiveAnnouncement[]
   const myUpcoming = (data.my_upcoming || []) as Match[]
   const myResults = (data.my_results || []) as Match[]
@@ -1670,7 +1675,15 @@ export default function PlayerLivePage() {
             ) : null}
             {standings.map((g) => (
               <section key={g.group} className="pl-block">
-                <h2>Group {g.group}</h2>
+                <h2>
+                  {formatUpper === 'AMERICANO' || formatUpper === 'MEXICANO'
+                    ? g.group === 'Leaderboard' || g.group === 'A'
+                      ? 'Leaderboard'
+                      : g.group
+                    : formatUpper === 'ROUND_ROBIN'
+                      ? 'Standings'
+                      : `Group ${g.group}`}
+                </h2>
                 <ol className={`pl-table${showQualBadges ? ' pl-table--qual' : ''}`}>
                   {g.standings.map((row, i) => {
                     const path = (row.qualification ||

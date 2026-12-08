@@ -131,7 +131,7 @@ export default function NavBar() {
   const primary: NavItem[] = [
     {
       to: '/tournaments',
-      label: 'Tournaments',
+      label: 'Play',
       icon: 'fa-trophy',
       match: (p) =>
         p.startsWith('/tournaments') || p.startsWith('/t/') || p.startsWith('/join'),
@@ -179,11 +179,11 @@ export default function NavBar() {
         match: (p) => p.startsWith('/manage'),
       })
     }
-    // Profile is on the native tab bar - don't duplicate in the drawer
+    // You/Profile is on the native tab bar - don't duplicate in the drawer
     if (!tabsVisible) {
       secondary.push({
         to: `/players/${user.id}`,
-        label: 'Profile',
+        label: 'You',
         icon: 'fa-user',
         match: (p) => p === `/players/${user.id}` || p.startsWith(`/players/${user.id}/`),
       })
@@ -263,7 +263,7 @@ export default function NavBar() {
 
           {secondary.length > 0 && (
             <>
-              {showPrimaryInSidebar && <p className="app-sidebar-label">Account</p>}
+              {showPrimaryInSidebar && <p className="app-sidebar-label">More</p>}
               {secondary.map((item) => (
                 <NavLink
                   key={item.to}
@@ -309,7 +309,7 @@ export default function NavBar() {
           ) : (
             <Link to={guestBrowsePath()} className="app-sidebar-link" onClick={close}>
               <i className={`fas ${native ? 'fa-trophy' : 'fa-house'}`} aria-hidden />
-              <span>{native ? 'Browse tournaments' : 'Home'}</span>
+              <span>{native ? 'Browse events' : 'Home'}</span>
             </Link>
           )}
         </div>

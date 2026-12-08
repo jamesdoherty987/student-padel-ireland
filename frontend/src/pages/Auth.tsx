@@ -519,11 +519,16 @@ export function SignupPage() {
               {error}
             </p>
           )}
+          {unisError ? (
+            <p className="auth-error" role="alert">
+              University list failed to load — tap Retry above, then create your account.
+            </p>
+          ) : null}
           <button
             className="btn btn-primary btn-block auth-submit"
             disabled={loading || unisLoading || unisError || universities.length === 0}
           >
-            {loading ? 'Creating account…' : 'Create account'}
+            {loading ? 'Creating account…' : unisError ? 'Fix university list first' : 'Create account'}
           </button>
         </form>
         <p className="auth-foot">
