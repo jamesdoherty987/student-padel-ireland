@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import BackButton from '../components/BackButton'
@@ -19,6 +19,7 @@ import {
 import { downloadGroupFixturesPdf } from '../utils/fixturesPdf'
 import { cleanInviteCode } from '../utils/inviteCode'
 import { getRememberedPrivateInvite } from '../utils/privateEventAccess'
+import { planCourts, roundUpFive } from '../utils/courtQueue'
 import './Fixtures.css'
 import './Tournament.css'
 import '../components/TournamentForm.css'
@@ -117,6 +118,26 @@ export default function FixturesPage() {
         .includes(q)
     })
   }, [matches, mineOnly, query])
+
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => window.clearInterval(id)
+  }, [])
+  const plan = useMemo(
+    () => planCourts(matches, tournament?.match_duration_minutes ?? 20, nowMs),
+    [matches, tournament?.match_duration_minutes, nowMs],
+  )
+  const statusText = (m: Match) => {
+    if (m.status === 'WALKOVER') return 'Walkover'
+    if (m.status === 'CANCELLED') return 'Cancelled'
+    if (m.status === 'AWAITING_CONFIRM') return 'Score to confirm'
+    if (isDone(m)) return 'Final'
+    const slot = plan.byMatch.get(m.id)
+    if (slot?.onCourt) return 'On now'
+    if (slot && slot.lateMin >= 5) return `Likely ${formatTime(new Date(roundUpFive(slot.startMs)).toISOString())}`
+    return ''
+  }
 
   const timeSections = useMemo(() => {
     const byTime = new Map<string, Match[]>()
@@ -482,12 +503,12 @@ export default function FixturesPage() {
                                 </span>
                               </div>
                             </td>
-                            <td className="fixtures-status">
-                              {m.status === 'WALKOVER'
-                                ? 'Walkover'
-                                : winnerName
-                                  ? 'Final'
-                                  : statusLabel(m.status)}
+                            <td
+                              className={`fixtures-status${
+                                plan.byMatch.get(m.id)?.onCourt ? ' is-on' : ''
+                              }`}
+                            >
+                              {statusText(m)}
                             </td>
                             <td
                               className="fixtures-score"

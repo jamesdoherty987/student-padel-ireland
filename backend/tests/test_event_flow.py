@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -260,3 +260,42 @@ def test_repack_uses_empty_courts_beside_a_live_match(db):
     assert live.court_number not in {m.court_number for m in at_now}
     on_court_teams = {live.team_a_id, live.team_b_id}
     assert not any({m.team_a_id, m.team_b_id} & on_court_teams for m in at_now)
+
+
+def test_fixture_list_cost_does_not_grow_with_the_draw(db):
+    """Every phone polls the list, so it must not run queries per match."""
+    admin, t, users = _event(db, entries=16, enable_plate=True, championship_size=8, plate_size=8)
+    assert _as(admin).post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+    client = _as(users[0])
+    seen = []
+    event.listen(db.get_bind(), "before_cursor_execute", lambda *a: seen.append(a[2]))
+    db.expire_all()
+    rows = client.get(f"/api/tournaments/{t.slug}/matches").json()
+    assert len(rows) > 30
+    assert len(seen) < 20
+    mine = [r for r in rows if r["my_side"]]
+    assert len(mine) == 3
+    assert all(r["can_i_score"] for r in mine)
+
+
+def test_dashboard_counts_scores_waiting_and_when_courts_came_free(db):
+    admin, t, _ = _event(db, entries=8, enable_plate=True, championship_size=4, plate_size=4)
+    client = _as(admin)
+    assert client.post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+    first, second, *_rest = _open(db, t)
+    total = db.query(Match).filter(Match.tournament_id == t.id).count()
+    _score(client, first)
+    second.status = "AWAITING_CONFIRM"
+    db.commit()
+
+    row = client.get("/api/organiser/dashboard").json()["tournaments"][0]
+    assert row["total_matches"] == total
+    assert row["completed_matches"] == 1
+    assert row["scores_to_confirm"] == 1
+    assert row["has_fixtures"] is True
+    ended = {
+        m["id"]: m["finished_at"]
+        for m in client.get(f"/api/tournaments/{t.slug}/matches").json()
+        if m["finished_at"]
+    }
+    assert list(ended) == [str(first.id)]

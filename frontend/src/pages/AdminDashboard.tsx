@@ -7,6 +7,7 @@ import EditTournamentModal from '../components/EditTournamentModal'
 import ModalShell from '../components/ModalShell'
 import NavBar from '../components/NavBar'
 import { useAuth } from '../context/AuthContext'
+import { groupEvents, nextStep } from '../utils/eventGroups'
 import { publicPathUrl, publicWebOrigin } from '../native/platform'
 import {
   adminApi,
@@ -22,7 +23,6 @@ import {
 import {
   formatDate,
   formatDateTime,
-  formatEntrySummary,
   formatMoney,
   statusBadgeClass,
   statusLabel,
@@ -54,7 +54,8 @@ export default function AdminDashboard() {
   const qc = useQueryClient()
   const isAdmin = user?.role === 'ADMIN'
   const [tab, setTab] = useState<AdminTab>('tournaments')
-  const [showPrivate, setShowPrivate] = useState(false)
+  const [scope, setScope] = useState<'official' | 'private'>('official')
+  const [query, setQuery] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [editing, setEditing] = useState<Tournament | null>(null)
@@ -70,14 +71,22 @@ export default function AdminDashboard() {
 
   const allRows: ManageDashRow[] = data?.tournaments || []
   const privateCount = allRows.filter((r) => !r.tournament.is_official).length
-  const rows = useMemo(
-    () => (showPrivate ? allRows : allRows.filter((r) => r.tournament.is_official !== false)),
-    [allRows, showPrivate],
+  const scoped = useMemo(
+    () => allRows.filter((r) => (r.tournament.is_official !== false) === (scope === 'official')),
+    [allRows, scope],
   )
-
-  const openCount = rows.filter((r) => r.tournament.status === 'REGISTRATION_OPEN').length
-  const liveCount = rows.filter((r) => r.tournament.status === 'LIVE').length
-  const totalRevenue = rows.reduce((sum, r) => sum + (r.revenue_cents || 0), 0)
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return groupEvents(
+      q
+        ? scoped.filter(({ tournament: t }) =>
+            `${t.name} ${t.venue} ${t.location}`.toLowerCase().includes(q),
+          )
+        : scoped,
+    )
+  }, [scoped, query])
+  const found = groups.live.length + groups.upcoming.length + groups.past.length
+  const revenue = scoped.reduce((sum, r) => sum + (r.revenue_cents || 0), 0)
 
   useEffect(() => {
     return () => {
@@ -141,6 +150,33 @@ export default function AdminDashboard() {
     )
   }
 
+  const renderCard = (row: ManageDashRow) => (
+    <AdminTournamentCard
+      key={row.tournament.id}
+      row={row}
+      busy={pendingStatusId === row.tournament.id || pendingDeleteId === row.tournament.id}
+      onOpenRegistration={() =>
+        statusMut.mutate({ id: row.tournament.id, status: 'REGISTRATION_OPEN' })
+      }
+      onEdit={() => {
+        setEditing(row.tournament)
+        setEditingFixturesExist(!!row.has_fixtures)
+      }}
+      onEntries={() => setEntriesFor(row.tournament)}
+      onDelete={() => {
+        void confirmDialog({
+          title: 'Delete tournament?',
+          message: `Permanently delete "${row.tournament.name}"? This removes teams, matches, and scores.`,
+          confirmLabel: 'Delete',
+          danger: true,
+        }).then((ok) => {
+          if (ok) deleteMut.mutate(row.tournament.id)
+        })
+      }}
+      onCopied={(msg) => showToast(msg)}
+    />
+  )
+
   return (
     <div className="app-shell">
       <NavBar />
@@ -152,11 +188,7 @@ export default function AdminDashboard() {
       <main className="page admin-page">
         <div className="page-header-row">
           <div>
-            <p className="eyebrow">Admin</p>
-            <h1 className="page-title">Platform control</h1>
-            <p className="page-sub">
-              Create official events, open registration, generate draws, go live, and manage accounts.
-            </p>
+            <h1 className="page-title">Admin</h1>
           </div>
           {tab === 'tournaments' && (
             <div className="header-actions">
@@ -175,7 +207,7 @@ export default function AdminDashboard() {
             className={`admin-tab${tab === 'tournaments' ? ' is-active' : ''}`}
             onClick={() => setTab('tournaments')}
           >
-            Tournaments
+            Events
           </button>
           <button
             type="button"
@@ -184,46 +216,50 @@ export default function AdminDashboard() {
             className={`admin-tab${tab === 'accounts' ? ' is-active' : ''}`}
             onClick={() => setTab('accounts')}
           >
-            Accounts
+            People
           </button>
         </div>
 
         {tab === 'tournaments' && (
           <>
-            <p className="admin-flow-hint muted-note">
-              Flow: create → open registration → <strong>Manage event</strong> → generate draw → go live → score.
-            </p>
-
             {allRows.length > 0 && (
-              <div className="admin-stats">
-                <div>
-                  <strong>{rows.length}</strong>
-                  <span>{showPrivate ? 'Shown' : 'Official'}</span>
-                </div>
-                <div>
-                  <strong>{openCount}</strong>
-                  <span>Open for entry</span>
-                </div>
-                <div>
-                  <strong>{liveCount}</strong>
-                  <span>Live</span>
-                </div>
-                <div>
-                  <strong>{formatMoney(totalRevenue)}</strong>
-                  <span>Revenue</span>
-                </div>
+              <div className="admin-toolbar">
+                {privateCount > 0 && (
+                  <div className="section-tabs admin-scope" role="group" aria-label="Which events">
+                    {(
+                      [
+                        ['official', `Official ${allRows.length - privateCount}`],
+                        ['private', `Private ${privateCount}`],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={scope === id}
+                        className={`section-tab${scope === id ? ' is-active' : ''}`}
+                        onClick={() => setScope(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {scoped.length > 5 && (
+                  <input
+                    type="search"
+                    className="form-input admin-search"
+                    placeholder="Find an event"
+                    aria-label="Find an event"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                )}
+                {revenue > 0 && (
+                  <p className="admin-revenue">
+                    <strong>{formatMoney(revenue)}</strong> in entry fees
+                  </p>
+                )}
               </div>
-            )}
-
-            {privateCount > 0 && (
-              <label className="admin-check admin-filter-check">
-                <input
-                  type="checkbox"
-                  checked={showPrivate}
-                  onChange={(e) => setShowPrivate(e.target.checked)}
-                />
-                Show private player events ({privateCount})
-              </label>
             )}
 
             {isError && (
@@ -235,55 +271,51 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {!isError && rows.length === 0 && (
+            {!isError && found === 0 && (
               <div className="empty-state">
                 <p>
-                  {showPrivate
-                    ? 'No tournaments yet.'
-                    : privateCount > 0
-                      ? 'No official tournaments yet. Create one, or show private player events.'
-                      : 'No official tournaments yet. Create one to get started.'}
+                  {query.trim()
+                    ? 'No event matches that search.'
+                    : scope === 'private'
+                      ? 'No private events.'
+                      : 'No official tournaments yet.'}
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ marginTop: 12 }}
-                  onClick={() => setShowCreate(true)}
-                >
-                  Create tournament
-                </button>
+                {!query.trim() && scope === 'official' ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ marginTop: 12 }}
+                    onClick={() => setShowCreate(true)}
+                  >
+                    Create the first one
+                  </button>
+                ) : null}
               </div>
             )}
 
-            {!isError && rows.length > 0 && (
-              <ul className="admin-list">
-                {rows.map((row) => (
-                  <AdminTournamentCard
-                    key={row.tournament.id}
-                    row={row}
-                    busy={pendingStatusId === row.tournament.id || pendingDeleteId === row.tournament.id}
-                    onOpenRegistration={() =>
-                      statusMut.mutate({ id: row.tournament.id, status: 'REGISTRATION_OPEN' })
-                    }
-                    onEdit={() => {
-                      setEditing(row.tournament)
-                      setEditingFixturesExist(!!row.has_fixtures)
-                    }}
-                    onEntries={() => setEntriesFor(row.tournament)}
-                    onDelete={() => {
-                      void confirmDialog({
-                        title: 'Delete tournament?',
-                        message: `Permanently delete "${row.tournament.name}"? This removes teams, matches, and scores.`,
-                        confirmLabel: 'Delete',
-                        danger: true,
-                      }).then((ok) => {
-                        if (ok) deleteMut.mutate(row.tournament.id)
-                      })
-                    }}
-                    onCopied={(msg) => showToast(msg)}
-                  />
-                ))}
-              </ul>
+            {!isError && groups.live.length > 0 && (
+              <section className="admin-group">
+                <h2>On now</h2>
+                <ul className="admin-list">{groups.live.map(renderCard)}</ul>
+              </section>
+            )}
+            {!isError && groups.upcoming.length > 0 && (
+              <section className="admin-group">
+                <h2>Coming up</h2>
+                <ul className="admin-list">{groups.upcoming.map(renderCard)}</ul>
+              </section>
+            )}
+            {!isError && groups.past.length > 0 && (
+              <details
+                className="admin-group admin-past"
+                open={!!query.trim() || found === groups.past.length || undefined}
+              >
+                <summary>
+                  <h2>Past events</h2>
+                  <span>{groups.past.length}</span>
+                </summary>
+                <ul className="admin-list">{groups.past.map(renderCard)}</ul>
+              </details>
             )}
           </>
         )}
@@ -359,47 +391,71 @@ function AdminTournamentCard({
     }
   }
 
+  const step = nextStep(row)
+  const manage = `/manage?t=${t.id}`
+  const total = row.total_matches || 0
+  const over = t.status === 'COMPLETED' || t.status === 'CANCELLED'
+  // Signup is what fills up before the draw; after it, matches are
+  const progress =
+    total > 0
+      ? { text: `${row.completed_matches} of ${total} matches played`, at: row.completed_matches / total }
+      : {
+          text: `${row.paid_registrations} of ${t.max_teams} ${t.play_format === 'SINGLES' ? 'players' : 'teams'} in`,
+          at: t.max_teams ? row.paid_registrations / t.max_teams : 0,
+        }
+
   return (
-    <li className="admin-card">
-      <div className="admin-card-top">
-        <div>
-          <h2>{t.name}</h2>
-          <p>
-            {t.location} · {t.venue} ·{' '}
-            {formatDate(t.event_date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
-            {t.start_time ? ` · ${t.start_time.slice(0, 5)}` : ''}
-          </p>
-          <p className="admin-meta">
-            {t.is_official === false ? 'Private · ' : 'Official · '}
-            {formatEntrySummary(row.paid_registrations, t.max_teams, t.entry_fee_cents, t.currency, t.play_format)} · Revenue{' '}
-            {formatMoney(row.revenue_cents)}
-          </p>
+    <li className={`admin-card${step.urgent ? ' is-urgent' : ''}`}>
+      <Link to={manage} className="admin-card-main">
+        <div className="admin-card-top">
+          <h3>{t.name}</h3>
+          <span className={`badge ${statusBadgeClass(t.status)}`}>{statusLabel(t.status)}</span>
         </div>
-        <span className={`badge ${statusBadgeClass(t.status)}`}>{statusLabel(t.status)}</span>
-      </div>
+        <p>
+          {formatDate(t.event_date, { weekday: 'short', day: 'numeric', month: 'short' })}
+          {t.start_time ? ` · ${t.start_time.slice(0, 5)}` : ''} · {t.venue}
+        </p>
+        <p className="admin-progress-text">
+          {progress.text}
+          {row.revenue_cents > 0 ? ` · ${formatMoney(row.revenue_cents, t.currency)}` : ''}
+        </p>
+        {over ? null : (
+          <span className="admin-progress" aria-hidden>
+            <span style={{ width: `${Math.min(100, Math.round(progress.at * 100))}%` }} />
+          </span>
+        )}
+      </Link>
 
       <div className="admin-actions">
-        <Link to={`/manage?t=${t.id}`} className="btn btn-primary btn-sm">
-          Manage
-        </Link>
-        {t.viewer_entered ? (
-          <Link to={`/t/${t.slug}/live`} className="btn btn-ghost btn-sm">
-            My match
-          </Link>
-        ) : null}
-        {(t.status === 'DRAFT' || t.status === 'REGISTRATION_CLOSED') && (
+        {step.action === 'open-signup' ? (
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-primary btn-sm"
             disabled={busy}
             onClick={onOpenRegistration}
           >
-            {busy ? '…' : 'Open signup'}
+            {busy ? 'Opening…' : step.label}
           </button>
+        ) : (
+          <Link
+            to={manage}
+            className={`btn btn-sm ${step.urgent || t.status === 'LIVE' ? 'btn-primary' : 'btn-ghost'}`}
+          >
+            {step.label}
+          </Link>
         )}
+        {t.status === 'REGISTRATION_OPEN' ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => handleCopy(joinUrl, 'Join link copied')}
+          >
+            Copy join link
+          </button>
+        ) : null}
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
+          className="btn btn-ghost btn-sm admin-more"
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((v) => !v)}
         >
@@ -408,35 +464,31 @@ function AdminTournamentCard({
       </div>
 
       {moreOpen && (
-        <div className="admin-actions-more">
-          <p className="muted-note admin-manage-hint">
-            Day-to-day scoring and the draw live under <strong>Manage</strong>.
-          </p>
-          <div className="admin-actions-group">
-            <span className="admin-actions-label">Quick</span>
-            <div className="admin-actions">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={onEdit}>
-                Edit
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={onEntries}>
-                Entries
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleCopy(publicUrl, 'Public link copied')}>
-                Copy link
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleCopy(joinUrl, 'Join link copied')}>
-                Copy join link
-              </button>
-              <Link to={`/t/${t.slug}`} className="btn btn-ghost btn-sm">
-                Event page
-              </Link>
-            </div>
-          </div>
-          <div className="admin-actions-group admin-actions-danger">
-            <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={onDelete}>
-              Delete
-            </button>
-          </div>
+        <div className="admin-actions admin-actions-more">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onEdit}>
+            Edit details
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onEntries}>
+            Entries
+          </button>
+          <Link to={`/t/${t.slug}`} className="btn btn-ghost btn-sm">
+            Event page
+          </Link>
+          {t.viewer_entered ? (
+            <Link to={`/t/${t.slug}/live`} className="btn btn-ghost btn-sm">
+              My match
+            </Link>
+          ) : null}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => handleCopy(publicUrl, 'Public link copied')}
+          >
+            Copy event link
+          </button>
+          <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={onDelete}>
+            Delete
+          </button>
         </div>
       )}
     </li>
@@ -783,9 +835,9 @@ function AdminAccountsPanel({ onToast }: { onToast: (msg: string) => void }) {
 
   const requestDelete = (u: { id: string; full_name: string; email: string }) => {
     void confirmDialog({
-      title: 'Delete account from database?',
-      message: `Permanently delete ${u.full_name} (${u.email})? They are removed from the database, withdrawn from active tournaments, and cannot sign in again.`,
-      confirmLabel: 'Delete from database',
+      title: 'Delete this account?',
+      message: `This permanently deletes ${u.full_name} (${u.email}), takes them out of any events they are in, and cannot be undone.`,
+      confirmLabel: 'Delete account',
       danger: true,
     }).then((ok) => {
       if (ok) deleteMut.mutate(u.id)
@@ -794,22 +846,18 @@ function AdminAccountsPanel({ onToast }: { onToast: (msg: string) => void }) {
 
   return (
     <div className="admin-accounts">
-      <p className="muted-note admin-accounts-lead">
-        Search anyone on the platform, remove them from tournaments, or delete their account from the database.
-      </p>
       <div className="admin-accounts-search">
-        <label className="form-label" htmlFor="admin-user-search">
-          Search anyone
+        <label className="visually-hidden" htmlFor="admin-user-search">
+          Search people
         </label>
         <input
           id="admin-user-search"
           className="form-input"
           type="search"
-          placeholder="Name, email, phone, or student number"
+          placeholder="Name, email, phone or student number"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           autoComplete="off"
-          autoFocus
         />
       </div>
 
@@ -835,7 +883,6 @@ function AdminAccountsPanel({ onToast }: { onToast: (msg: string) => void }) {
         </div>
       )}
 
-      <div className="admin-accounts-layout">
         <ul className="admin-user-list">
           {(users || []).map((u) => (
             <AdminUserRow
@@ -844,13 +891,17 @@ function AdminAccountsPanel({ onToast }: { onToast: (msg: string) => void }) {
               selected={selectedId === u.id}
               isSelf={u.id === user?.id}
               onSelect={() => setSelectedId(u.id === selectedId ? null : u.id)}
-              onDelete={() => requestDelete(u)}
-              deleting={deleteMut.isPending && deleteMut.variables === u.id}
             />
           ))}
         </ul>
 
         {selectedId && (
+          <ModalShell
+            title={detailQuery.data?.full_name || 'Player'}
+            titleId="admin-user-title"
+            subtitle={detailQuery.data?.email}
+            onClose={() => setSelectedId(null)}
+          >
           <AdminUserDetailPanel
             detail={detailQuery.data}
             loading={detailQuery.isLoading}
@@ -874,8 +925,8 @@ function AdminAccountsPanel({ onToast }: { onToast: (msg: string) => void }) {
               })
             }}
           />
+          </ModalShell>
         )}
-      </div>
     </div>
   )
 }
@@ -885,15 +936,11 @@ function AdminUserRow({
   selected,
   isSelf,
   onSelect,
-  onDelete,
-  deleting,
 }: {
   user: AdminUser
   selected: boolean
   isSelf: boolean
   onSelect: () => void
-  onDelete: () => void
-  deleting: boolean
 }) {
   return (
     <li className={`admin-user-row${selected ? ' is-selected' : ''}`}>
@@ -907,16 +954,7 @@ function AdminUserRow({
           {isSelf ? ' · You' : ''}
         </span>
       </button>
-      {!isSelf && user.role !== 'ADMIN' && (
-        <button
-          type="button"
-          className="btn btn-danger btn-sm"
-          disabled={deleting}
-          onClick={onDelete}
-        >
-          {deleting ? 'Deleting…' : 'Delete'}
-        </button>
-      )}
+      <i className="fas fa-chevron-right admin-user-chevron" aria-hidden />
     </li>
   )
 }
@@ -961,8 +999,6 @@ function AdminUserDetailPanel({
 
   return (
     <div className="admin-user-detail">
-      <h2>{detail.full_name}</h2>
-      <p>{detail.email}</p>
       <p className="admin-user-meta">
         {[detail.university_short, detail.phone, detail.student_number].filter(Boolean).join(' · ') || 'No extra details'}
         {!detail.is_active ? ' · Inactive' : ''}
@@ -1011,7 +1047,7 @@ function AdminUserDetailPanel({
             disabled={deleting}
             onClick={onDelete}
           >
-            {deleting ? 'Deleting…' : 'Delete account from database'}
+            {deleting ? 'Deleting…' : 'Delete account'}
           </button>
         </div>
       )}

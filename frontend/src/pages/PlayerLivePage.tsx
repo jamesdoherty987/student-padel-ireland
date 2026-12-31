@@ -37,6 +37,7 @@ import {
   qualificationPathName,
   type QualPath,
 } from '../utils/qualification'
+import { planCourts, roundUpFive, type QueuedMatch } from '../utils/courtQueue'
 import './PlayerLive.css'
 import './Tournament.css'
 
@@ -212,16 +213,17 @@ function MatchNames({ m }: { m: Match }) {
   )
 }
 
-function scheduleWhen(m: Match) {
+function scheduleWhen(m: Match, slot?: QueuedMatch) {
   if (m.status === 'AWAITING_CONFIRM') return 'Score waiting'
   if (m.status === 'CALLED') return 'Called now'
   if (m.status === 'LIVE') return 'Live now'
   const clock = formatTime(m.scheduled_start)
+  if (slot && slot.lateMin >= 5) return `About ${clockOf(roundUpFive(slot.startMs))} · planned ${clock}`
   const relative = formatRelativeStart(m.scheduled_start)
   return relative ? `${clock} · ${relative}` : clock
 }
 
-function nextStatusChip(m: Match): { label: string; soft?: boolean } {
+function nextStatusChip(m: Match, slot?: QueuedMatch): { label: string; soft?: boolean } {
   if (m.status === 'CALLED') return { label: 'Go to court now' }
   if (m.status === 'LIVE') return { label: 'Playing now' }
   if (m.status === 'AWAITING_CONFIRM' && m.needs_my_confirm) return { label: 'Confirm this score' }
@@ -230,11 +232,14 @@ function nextStatusChip(m: Match): { label: string; soft?: boolean } {
   }
   if (m.status === 'AWAITING_CONFIRM') return { label: 'Score pending', soft: true }
   const start = matchStartMs(m)
-  if (start != null && start <= Date.now()) return { label: 'On now' }
+  if (slot ? slot.onCourt : start != null && start <= Date.now()) return { label: 'On now' }
   return { label: 'Up next', soft: true }
 }
 
-function nextWhenParts(m: Match): { primary: string; secondary?: string } {
+function nextWhenParts(
+  m: Match,
+  slot?: QueuedMatch,
+): { primary: string; secondary?: string; label?: string } {
   if (m.status === 'CALLED') return { primary: 'Now', secondary: 'Called to court' }
   if (m.status === 'LIVE') return { primary: 'Now', secondary: 'Match in progress' }
   if (m.status === 'AWAITING_CONFIRM') {
@@ -244,8 +249,35 @@ function nextWhenParts(m: Match): { primary: string; secondary?: string } {
     }
   }
   const clock = formatTime(m.scheduled_start)
+  if (slot && !slot.onCourt && slot.lateMin >= 5) {
+    return {
+      label: 'Likely start',
+      primary: clockOf(roundUpFive(slot.startMs)),
+      secondary: `planned ${clock}`,
+    }
+  }
   const relative = formatRelativeStart(m.scheduled_start)
   return { primary: clock, secondary: relative || undefined }
+}
+
+function clockOf(ms: number) {
+  return formatTime(new Date(ms).toISOString())
+}
+
+/** What is between the player and their match, so nobody has to ask the desk. */
+function waitNote(slot: QueuedMatch | undefined, court: string): string | null {
+  if (!slot || slot.onCourt) return null
+  const now = slot.ahead[0]
+  if (now) {
+    const names = `${now.team_a_name || now.team_a_placeholder || 'TBC'} v ${
+      now.team_b_name || now.team_b_placeholder || 'TBC'
+    }`
+    return slot.ahead.length === 1
+      ? `${court} has one match before yours: ${names}`
+      : `${slot.ahead.length} matches before yours on ${court}`
+  }
+  if (slot.startMs - Date.now() <= 15 * 60_000) return `${court} is free. You can head over.`
+  return null
 }
 
 type NextActions = {
@@ -342,14 +374,11 @@ function resolvePlayerFate(opts: {
   )
   const lastLoss = [...myKo].reverse().find(lost)
   if (lastLoss) {
-    const path = pathFromMatchStage(lastLoss.stage)
     return {
       tone: 'out',
       badge: 'OUT',
       title: 'Knocked out',
-      body: `Out in the ${knockoutRoundLabel(lastLoss.round, lastLoss.stage)}${
-        path === 'cup' ? ' (Cup)' : path === 'shield' ? ' (Shield)' : ''
-      }. Your results stay below.`,
+      body: `You went out in the ${knockoutRoundLabel(lastLoss.round, lastLoss.stage).replace(' · ', ' ')}. Your results stay below.`,
     }
   }
 
@@ -538,9 +567,11 @@ function NextMatchCard({
   next,
   myTeamId,
   partnerLabel,
+  slot,
   actions,
 }: {
   next: Match
+  slot?: QueuedMatch
   slug?: string
   myTeamId?: string
   partnerLabel?: string | null
@@ -550,8 +581,8 @@ function NextMatchCard({
   const opp = opponentName(next, myTeamId)
   const mine = mySideName(next, myTeamId)
   const court = courtLabel(next.court_name, next.court_number)
-  const chip = nextStatusChip(next)
-  const when = nextWhenParts(next)
+  const chip = nextStatusChip(next, slot)
+  const when = nextWhenParts(next, slot)
   const path = pathFromMatchStage(next.stage)
   const round = path
     ? knockoutRoundBare(next.round)
@@ -563,10 +594,14 @@ function NextMatchCard({
   const scoreText = ownScore !== '-' ? ownScore : null
   const winnerText = proposedWinnerLabel(next, myTeamId)
 
+  const note = pending ? null : waitNote(slot, court)
+
   // Scoring is the main action once the match is due; before that it stays quiet
   const start = matchStartMs(next)
   const due =
-    next.status === 'LIVE' || next.status === 'CALLED' || start == null || start <= Date.now()
+    next.status === 'LIVE' ||
+    next.status === 'CALLED' ||
+    (slot ? slot.onCourt : start == null || start <= Date.now())
 
   return (
     <div
@@ -586,11 +621,13 @@ function NextMatchCard({
           <span className="pl-fact-value pl-fact-court">{court}</span>
         </div>
         <div className="pl-fact">
-          <span className="pl-fact-label">When</span>
+          <span className="pl-fact-label">{when.label || 'When'}</span>
           <span className="pl-fact-value">{when.primary}</span>
           {when.secondary ? <span className="pl-fact-sub">{when.secondary}</span> : null}
         </div>
       </div>
+
+      {note ? <p className="pl-wait-note">{note}</p> : null}
 
       <div className="pl-next-opponent">
         <span className="pl-fact-label">{opp ? 'Playing against' : 'Match'}</span>
@@ -1052,6 +1089,16 @@ export default function PlayerLivePage() {
       teamsAdvancePerGroup: tourney?.teams_advance_per_group ?? 2,
     })
   }, [standingsPreview, data?.tournament])
+
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 20_000)
+    return () => window.clearInterval(id)
+  }, [])
+  const courtPlan = useMemo(
+    () => planCourts(allMatches, data?.tournament?.match_duration_minutes ?? 20, nowMs),
+    [allMatches, data?.tournament?.match_duration_minutes, nowMs],
+  )
 
   // Show next-match as soon as player-view is ready (don’t wait on full fixture list)
   if (isLoading || !viewFetched) {
@@ -1651,6 +1698,7 @@ export default function PlayerLivePage() {
                 ) : null}
                 <NextMatchCard
                   next={realNext}
+                  slot={courtPlan.byMatch.get(realNext.id)}
                   slug={slug}
                   myTeamId={myTeamId}
                   partnerLabel={
@@ -1725,7 +1773,7 @@ export default function PlayerLivePage() {
                   return (
                     <li key={m.id} className="pl-sched-row">
                       <div className="pl-sched-court">{courtLabel(m.court_name, m.court_number)}</div>
-                      <div className="pl-sched-when">{scheduleWhen(m)}</div>
+                      <div className="pl-sched-when">{scheduleWhen(m, courtPlan.byMatch.get(m.id))}</div>
                       <div className="pl-sched-vs">
                         {opp ? (
                           <>
