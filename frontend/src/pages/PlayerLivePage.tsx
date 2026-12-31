@@ -1166,7 +1166,8 @@ export default function PlayerLivePage() {
   const standings = standingsPreview
   const formatUpper = (t.format || 'GROUP_KNOCKOUT').toUpperCase()
   const showQualBadges =
-    standings.length > 0 &&
+    // Before the first result every table is just alphabetical
+    standings.some((g) => g.standings.some((r) => (r.played ?? 1) > 0)) &&
     formatUpper !== 'ROUND_ROBIN' &&
     formatUpper !== 'GROUP_STAGE' &&
     formatUpper !== 'AMERICANO' &&
@@ -1205,7 +1206,8 @@ export default function PlayerLivePage() {
     (data as { my_qualification?: QualPath | string | null }).my_qualification,
   )
   // Only Cup / Shield / knockout events have a path to be on
-  const myQualification = showQualBadges
+  const myRow = standings.flatMap((g) => g.standings).find((r) => r.team_id === myTeamId)
+  const myQualification = showQualBadges && (myRow?.played ?? 1) > 0
     ? apiQualification || (myTeamId ? asQualPath(qualByTeam[myTeamId]) : null) || null
     : null
   // Placeholder next_match from API is only to stop old app builds flashing “you’re out”.

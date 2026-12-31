@@ -2069,3 +2069,7 @@
   font-size: 1.25rem;
   line-height: 1.2;
 }
+
+.tour-entry-banner .page-sub {
+  color: rgba(255, 255, 255, 0.85);
+}

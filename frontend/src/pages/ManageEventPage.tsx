@@ -353,8 +353,7 @@ export default function ManageEventPage() {
   const [entriesCheckInFilter, setEntriesCheckInFilter] = useState<'all' | 'in' | 'out'>('all')
   const [entriesQuery, setEntriesQuery] = useState('')
   const [entriesSort, setEntriesSort] = useState<'newest' | 'oldest' | 'name'>('newest')
-  /** null = follow the day: open before play, folded once results come in */
-  /** Remembers a manual open/close for one event only. */
+  /** Manual open/close for one event. Otherwise open before play, folded once results come in. */
   const [checkInToggle, setCheckInToggle] = useState<{ id: string; open: boolean } | null>(null)
   const [checkInFilter, setCheckInFilter] = useState<'all' | 'out' | 'in'>('out')
   const [checkInQuery, setCheckInQuery] = useState('')
@@ -1688,7 +1687,8 @@ export default function ManageEventPage() {
         match: m,
       })
     }
-    if (awaitingCheckInCount > 0 && (active?.tournament.status === 'LIVE' || fixturesExist)) {
+    // Once results are in, everyone who matters has turned up
+    if (done === 0 && awaitingCheckInCount > 0 && (active?.tournament.status === 'LIVE' || fixturesExist)) {
       attention.push({
         id: 'checkin',
         label: 'Check-in',
@@ -2924,8 +2924,14 @@ export default function ManageEventPage() {
                     </p>
                   ) : fixturesExist && !canMarkDone ? (
                     <p>
-                      <strong>Next:</strong> Use Day to check people in and score matches
-                      {hostAlsoPlaying ? ' — tap My match for your own court.' : '.'}
+                      {active.tournament.status === 'COMPLETED' ? (
+                        <>This event is finished. Results stay here for you to look back on.</>
+                      ) : (
+                        <>
+                          <strong>Next:</strong> Use Day to check people in and score matches
+                          {hostAlsoPlaying ? ' — tap My match for your own court.' : '.'}
+                        </>
+                      )}
                     </p>
                   ) : canMarkDone ? (
                     <p>
@@ -4310,7 +4316,7 @@ export default function ManageEventPage() {
                         Swap teams
                       </button>
                     ) : null}
-                    {fixturesExist ? (
+                    {fixturesExist && active.tournament.status !== 'COMPLETED' ? (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"

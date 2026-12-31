@@ -4001,6 +4001,8 @@ def _after_match_finished(db: Session, t: Tournament, m: Match) -> None:
     # Two "last" results saved together must not both miss (or both add) the next stage
     db.flush()
     db.query(Tournament.id).filter(Tournament.id == t.id).with_for_update().one()
+    # Anything loaded before we held the lock may be out of date
+    db.expire_all()
     if m.stage == "GROUP":
         _seed_knockout_from_standings(db, t)
         return

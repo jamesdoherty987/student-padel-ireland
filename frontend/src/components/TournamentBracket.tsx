@@ -31,6 +31,8 @@ function sideScore(m: Match, side: 'a' | 'b') {
     [m.score.set2_a, m.score.set2_b],
     [m.score.set3_a, m.score.set3_b],
   ]
+  // One score (e.g. 21-15): show the points, not "1 set to 0"
+  if (!sets.slice(1).some(([a, b]) => a || b)) return sets[0][side === 'a' ? 0 : 1]
   let won = 0
   for (const [a, b] of sets) {
     if (!(a || b)) continue
