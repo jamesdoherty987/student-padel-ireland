@@ -869,6 +869,7 @@ export default function TournamentDetailPage() {
       {scoreMatch && isOps ? (
         <OrganiserScoreModal
           match={scoreMatch}
+          pointsToWin={tournament.points_to_win}
           scoringMode={scoringMode}
           courtCount={tournament.number_of_courts || 8}
           eventDateIso={

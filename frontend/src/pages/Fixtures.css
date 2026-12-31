@@ -243,6 +243,57 @@
   color: var(--court-deep, #0b3d2e);
 }
 
+.fixtures-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fixtures-filter .pe-seg {
+  flex: 0 1 15rem;
+  margin: 0;
+}
+
+.fixtures-filter .form-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.fixtures-mine {
+  min-height: 44px;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--court-deep);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fixtures-mine.is-active {
+  background: var(--court-deep);
+  border-color: var(--court-deep);
+  color: #fff;
+}
+
+.fixtures-none {
+  margin: 0;
+  color: var(--muted);
+}
+
+.fixtures-round {
+  display: block;
+  margin-bottom: 0.15rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.fixtures-table tr.is-mine {
+  background: rgba(200, 230, 0, 0.16);
+}
+
 /* Mobile: stacked rows, no sideways scroll */
 @media (max-width: 720px) {
   .fixtures-page {
@@ -291,6 +342,10 @@
     border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
     border-radius: 12px;
     background: var(--surface, #fff);
+  }
+
+  .fixtures-table tr.is-mine {
+    background: color-mix(in srgb, var(--ball) 16%, #fff);
   }
 
   .fixtures-table tr.is-interactive {
@@ -369,6 +424,7 @@
 @media print {
   .app-shell > nav,
   .fixtures-actions,
+  .fixtures-filter,
   .back-btn,
   .native-tab-bar,
   .fixtures-action,

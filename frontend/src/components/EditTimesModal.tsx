@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { confirmDialog } from './ConfirmDialog'
 import ModalShell from './ModalShell'
 import NumberInput from './NumberInput'
 import { apiErrorMessage, tournamentApi, type Tournament } from '../services/api'
+import { formatTime } from '../utils/format'
 import './EditTimes.css'
 
 type Props = {
@@ -61,7 +62,33 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
     const n = tournament.lunch_break_minutes || 60
     return n > 0 ? n : 60
   })
-  const [tab, setTab] = useState<'push' | 'lunch'>('push')
+  const [tab, setTab] = useState<'fill' | 'push' | 'lunch'>('fill')
+
+  const repackPreview = useQuery({
+    queryKey: ['schedule-repack', tournament.id],
+    queryFn: async () => (await tournamentApi.repackSchedule(tournament.id, true)).data,
+    enabled: tab === 'fill',
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  })
+
+  const repackMut = useMutation({
+    mutationFn: async () => (await tournamentApi.repackSchedule(tournament.id)).data,
+    onSuccess: async (res) => {
+      await Promise.all(
+        [['org-matches'], ['matches'], ['display'], ['player-view']].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      )
+      onDone(
+        res.finish_after
+          ? `Schedule updated. Last match ends ${formatTime(res.finish_after)}`
+          : 'Schedule updated',
+      )
+      onClose()
+    },
+  })
 
   const shiftMut = useMutation({
     mutationFn: async (dryRun: boolean) => {
@@ -117,7 +144,7 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
       ])
       onDone(
         lunchEnabled
-          ? `Lunch break saved (${lunchStart}, ${lunchMins} mins) — applies on next draw generate`
+          ? `Lunch break saved (${lunchStart}, ${lunchMins} mins) — use Fill courts to apply it now`
           : 'Lunch break cleared',
       )
     },
@@ -142,7 +169,7 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
     return `Open matches at/after ${afterTime} → ${formatShiftDuration(absMins)} ${direction} · ${scopeLabel(scope)}`
   }, [afterTime, absMins, direction, scope])
 
-  const busy = shiftMut.isPending || lunchMut.isPending
+  const busy = shiftMut.isPending || lunchMut.isPending || repackMut.isPending
   const previewing = shiftMut.isPending && shiftMut.variables === true
   const applying = shiftMut.isPending && shiftMut.variables === false
 
@@ -186,15 +213,25 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
 
   return (
     <ModalShell
-      title="Edit times"
+      title="Courts & times"
       titleId="edit-times-title"
-      subtitle="Push kickoffs in bulk, or save a lunch break for the next draw."
+      subtitle="Close gaps, push matches back, or set a lunch break."
       onClose={onClose}
       preventClose={busy}
       wide
     >
       <div className="edit-times">
         <div className="edit-times-tabs" role="tablist" aria-label="Time tools">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'fill'}
+            className={`edit-times-tab${tab === 'fill' ? ' is-active' : ''}`}
+            onClick={() => setTab('fill')}
+            disabled={busy}
+          >
+            Fill courts
+          </button>
           <button
             type="button"
             role="tab"
@@ -217,7 +254,61 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
           </button>
         </div>
 
-        {tab === 'push' ? (
+        {tab === 'fill' ? (
+          <div className="edit-times-panel">
+            <p className="edit-times-note">
+              Re-plans every match still to be played so no court sits empty. Cup and Shield run
+              side by side. Opponents stay the same, and matches on court now are left alone.
+            </p>
+            {repackPreview.isLoading ? (
+              <div className="skeleton" style={{ height: 72 }} aria-label="Checking the schedule" />
+            ) : repackPreview.data ? (
+              <>
+                <dl className="edit-times-compare">
+                  <div>
+                    <dt>Last match ends now</dt>
+                    <dd>{formatTime(repackPreview.data.finish_before)}</dd>
+                  </div>
+                  <div>
+                    <dt>After filling courts</dt>
+                    <dd>{formatTime(repackPreview.data.finish_after)}</dd>
+                  </div>
+                </dl>
+                {repackPreview.data.overdue > 0 ? (
+                  <p className="edit-times-warn" role="alert">
+                    {repackPreview.data.overdue === 1
+                      ? '1 match should be over but has no score.'
+                      : `${repackPreview.data.overdue} matches should be over but have no score.`}{' '}
+                    Enter those scores first, or they will be scheduled again.
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+            {repackPreview.error || repackMut.error ? (
+              <p className="form-error">
+                {apiErrorMessage(
+                  repackMut.error || repackPreview.error,
+                  'Could not work out a new schedule',
+                )}
+              </p>
+            ) : null}
+            <p className="edit-times-note">Players see new times in the app. They are not emailed.</p>
+            <div className="edit-times-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || !repackPreview.data || repackPreview.data.updated === 0}
+                onClick={() => repackMut.mutate()}
+              >
+                {repackMut.isPending
+                  ? 'Updating…'
+                  : repackPreview.data?.updated === 0
+                    ? 'Courts are already full'
+                    : `Move ${repackPreview.data?.updated ?? ''} matches`}
+              </button>
+            </div>
+          </div>
+        ) : tab === 'push' ? (
           <div className="edit-times-panel">
             <button
               type="button"
@@ -320,8 +411,8 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
         ) : (
           <div className="edit-times-panel">
             <p className="edit-times-note">
-              Lunch is used when you <strong>generate / regenerate</strong> the draw. To fix an
-              existing schedule today, use <strong>Push times</strong> (or the 2–3pm preset).
+              A new draw skips lunch by itself. For a schedule that already exists, save lunch here, then
+              use <strong>Fill courts</strong>.
             </p>
 
             <label className="edit-times-toggle">

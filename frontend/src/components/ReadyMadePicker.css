@@ -1,0 +1,76 @@
+.ready-made {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 0.5rem;
+}
+
+.ready-made-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 60px;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ready-made-card i {
+  flex: none;
+  width: 1.5rem;
+  font-size: 1.05rem;
+  text-align: center;
+  color: var(--court-deep);
+}
+
+.ready-made-card strong {
+  display: block;
+  font-size: 0.95rem;
+  line-height: 1.25;
+  color: var(--court-deep);
+}
+
+.ready-made-line {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+@media (hover: hover) {
+  .ready-made-card:hover {
+    border-color: rgba(11, 61, 46, 0.45);
+  }
+}
+
+.ready-made-card:focus-visible {
+  outline: 2px solid var(--court-deep);
+  outline-offset: 2px;
+}
+
+.ready-made-card.is-active {
+  border-color: var(--court-deep);
+  box-shadow: 0 0 0 1px var(--court-deep);
+  background: rgba(11, 61, 46, 0.05);
+}
+
+.ready-made-change {
+  min-height: 44px;
+  padding: 0.4rem 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--court-deep);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 650;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}

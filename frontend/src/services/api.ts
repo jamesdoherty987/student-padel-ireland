@@ -255,6 +255,8 @@ export type Match = {
   can_i_score?: boolean
   needs_my_confirm?: boolean
   score_submitted_by_me?: boolean
+  /** Which side the signed-in player is on (also set for Americano / Mexicano pairs). */
+  my_side?: 'A' | 'B' | null
   score?: {
     set1_a: number
     set1_b: number
@@ -582,6 +584,16 @@ export const tournamentApi = {
     api.post<Match>(`/api/matches/${matchId}/cancel-pending-score`),
   moveMatch: (matchId: string, data: Record<string, unknown>) =>
     api.patch(`/api/matches/${matchId}`, data),
+  /** Re-plan every unplayed match so no court sits idle. dryRun only previews it. */
+  repackSchedule: (tournamentId: string, dryRun = false) =>
+    api.post<{
+      updated: number
+      overdue: number
+      on_court: number
+      finish_before: string | null
+      finish_after: string | null
+      dry_run: boolean
+    }>(`/api/tournaments/${tournamentId}/schedule/repack`, null, { params: { dry_run: dryRun } }),
   shiftSchedule: (
     tournamentId: string,
     data: {

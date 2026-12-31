@@ -6,6 +6,7 @@ import DraftSponsorsField, {
   type DraftSponsorsFieldHandle,
 } from './DraftSponsorsField'
 import ModalShell from './ModalShell'
+import ReadyMadePicker from './ReadyMadePicker'
 import TournamentFormFields, { type TournamentFormState } from './TournamentFormFields'
 import {
   draftsToPayload,
@@ -14,8 +15,15 @@ import {
 } from './RegistrationFieldsEditor'
 import { apiErrorMessage, tournamentApi } from '../services/api'
 import { defaultMatchRulesText } from '../utils/matchRules'
+import {
+  getReadyMadeEvent,
+  readyMadeFields,
+  type ReadyMadeEvent,
+} from '../utils/tournamentFormats'
 
 type Props = {
+  /** Ready-made event to start from (id in READY_MADE_EVENTS). */
+  startFrom?: string | null
   onClose: () => void
   onCreated: (msg: string, id?: string) => void
   onToast?: (msg: string) => void
@@ -52,6 +60,14 @@ function defaultForm(): TournamentFormState {
   }
 }
 
+function withReadyMade(form: TournamentFormState, event: ReadyMadeEvent): TournamentFormState {
+  const next = { ...form, ...readyMadeFields(event) }
+  return {
+    ...next,
+    rules: defaultMatchRulesText(next.match_duration_minutes, next.points_to_win),
+  }
+}
+
 function courtNamesFor(count: number) {
   return Array.from({ length: count }, (_, i) => `Court ${i + 1}`)
 }
@@ -68,22 +84,23 @@ function validateForm(form: TournamentFormState): string | null {
   ) {
     return 'Americano / Mexicano need at least 4 players'
   }
-  if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate) {
-    const need = form.championship_size + form.plate_size
-    if (need > form.max_teams) {
-      return `Cup (${form.championship_size}) + Shield (${form.plate_size}) need ${need} teams, but max entries is ${form.max_teams}`
-    }
+  if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate && form.max_teams < 4) {
+    return 'Cup + Shield needs at least 4 teams'
   }
   return null
 }
 
-export default function CreateTournamentModal({ onClose, onCreated, onToast }: Props) {
+export default function CreateTournamentModal({ startFrom, onClose, onCreated, onToast }: Props) {
   const qc = useQueryClient()
   const [openRegistration, setOpenRegistration] = useState(true)
-  const [form, setForm] = useState<TournamentFormState>(() => defaultForm())
-  const [courtNames, setCourtNames] = useState(() =>
-    courtNamesFor(defaultForm().number_of_courts),
+  const [form, setForm] = useState<TournamentFormState>(() => {
+    const event = getReadyMadeEvent(startFrom)
+    return event ? withReadyMade(defaultForm(), event) : defaultForm()
+  })
+  const [readyMadeId, setReadyMadeId] = useState<string | null>(
+    () => getReadyMadeEvent(startFrom)?.id ?? null,
   )
+  const [courtNames, setCourtNames] = useState(() => courtNamesFor(form.number_of_courts))
   const [sponsors, setSponsors] = useState<DraftSponsor[]>([])
   const [registrationFields, setRegistrationFields] = useState<RegistrationFieldDraft[]>([])
   const sponsorsFieldRef = useRef<DraftSponsorsFieldHandle>(null)
@@ -108,6 +125,12 @@ export default function CreateTournamentModal({ onClose, onCreated, onToast }: P
       while (next.length < count) next.push(`Court ${next.length + 1}`)
       return next.slice(0, count)
     })
+  }
+
+  const pickReadyMade = (event: ReadyMadeEvent) => {
+    setReadyMadeId(event.id)
+    setCourtCount(event.courts)
+    setForm((f) => withReadyMade(f, event))
   }
 
   const requestClose = async () => {
@@ -270,9 +293,19 @@ export default function CreateTournamentModal({ onClose, onCreated, onToast }: P
       }
     >
       <form id="create-tournament-form" onSubmit={onSubmit}>
+        <section className="tf-section">
+          <h3 className="tf-section-title">Start from a ready-made event</h3>
+          <p className="form-hint" style={{ marginTop: 0 }}>
+            Fills in the format, courts and match length. You can change anything below.
+          </p>
+          <ReadyMadePicker selectedId={readyMadeId} onPick={pickReadyMade} />
+        </section>
         <TournamentFormFields
           form={form}
-          onChange={patchForm}
+          onChange={(next) => {
+            if (next.format) setReadyMadeId(null)
+            patchForm(next)
+          }}
           courtNames={courtNames}
           onCourtNamesChange={(names) => {
             markDirty()

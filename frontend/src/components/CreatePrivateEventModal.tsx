@@ -5,14 +5,24 @@ import { confirmDialog } from './ConfirmDialog'
 import FormatPresetPicker from './FormatPresetPicker'
 import ModalShell from './ModalShell'
 import NumberInput from './NumberInput'
+import FormatDrawPreview from './FormatDrawPreview'
+import ReadyMadePicker from './ReadyMadePicker'
 import type { TournamentFormState } from './TournamentFormFields'
 import { apiErrorMessage, tournamentApi } from '../services/api'
 import { bracketFormatHint } from '../utils/format'
-import { isGroupKnockoutFormat, isSocialFormat } from '../utils/tournamentFormats'
+import {
+  getReadyMadeEvent,
+  isGroupKnockoutFormat,
+  isSocialFormat,
+  readyMadeFields,
+  type ReadyMadeEvent,
+} from '../utils/tournamentFormats'
 import { clampPointsToWin, defaultMatchRulesText } from '../utils/matchRules'
 import './TournamentForm.css'
 
 type Props = {
+  /** Ready-made event to start from (id in READY_MADE_EVENTS). */
+  startFrom?: string | null
   onClose: () => void
   onCreated: (msg: string, id?: string) => void
 }
@@ -91,18 +101,21 @@ function validate(form: FormState): string | null {
   if (isSocialFormat(form.format) && form.max_teams < 4) {
     return 'Americano / Mexicano need at least 4 players'
   }
-  if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate) {
-    const need = form.championship_size + form.plate_size
-    if (need > form.max_teams) {
-      return `Cup (${form.championship_size}) + Shield (${form.plate_size}) need ${need} entries, but max is ${form.max_teams}`
-    }
+  if (form.format === 'GROUP_KNOCKOUT' && form.enable_plate && form.max_teams < 4) {
+    return 'Cup + Shield needs at least 4 teams'
   }
   return null
 }
 
-export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
+export default function CreatePrivateEventModal({ startFrom, onClose, onCreated }: Props) {
   const qc = useQueryClient()
-  const [form, setForm] = useState<FormState>(() => defaultForm())
+  const [form, setForm] = useState<FormState>(() => {
+    const event = getReadyMadeEvent(startFrom)
+    return event ? { ...defaultForm(), ...readyMadeFields(event) } : defaultForm()
+  })
+  const [readyMadeId, setReadyMadeId] = useState<string | null>(
+    () => getReadyMadeEvent(startFrom)?.id ?? null,
+  )
   const [openRegistration, setOpenRegistration] = useState(true)
   const [showMore, setShowMore] = useState(false)
   const [error, setError] = useState('')
@@ -113,6 +126,11 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
   const patch = (next: Partial<FormState>) => {
     setDirty(true)
     setForm((f) => ({ ...f, ...next }))
+  }
+
+  const pickReadyMade = (event: ReadyMadeEvent) => {
+    setReadyMadeId(event.id)
+    patch(readyMadeFields(event))
   }
 
   const requestClose = async () => {
@@ -245,6 +263,14 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
         </div>
 
         <section className="tf-section">
+          <h3 className="tf-section-title">Pick a ready-made event</h3>
+          <ReadyMadePicker selectedId={readyMadeId} onPick={pickReadyMade} />
+          <p className="form-hint" style={{ marginBottom: 0 }}>
+            Or set up your own format further down.
+          </p>
+        </section>
+
+        <section className="tf-section">
           <h3 className="tf-section-title">When & where</h3>
           <div className="form-group">
             <label className="form-label" htmlFor="pe-name">
@@ -325,7 +351,8 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
           <h3 className="tf-section-title">Format</h3>
           <FormatPresetPicker
             form={toPickerForm(form)}
-            onChange={(next) =>
+            onChange={(next) => {
+              setReadyMadeId(null)
               patch({
                 ...next,
                 play_format:
@@ -337,7 +364,7 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
                     ? next.scoring_mode
                     : form.scoring_mode,
               })
-            }
+            }}
           />
           <p className="form-hint" style={{ marginTop: '0.65rem' }}>
             {bracketFormatHint(form.format, form.enable_plate)}
@@ -392,6 +419,7 @@ export default function CreatePrivateEventModal({ onClose, onCreated }: Props) {
               />
             </div>
           </div>
+          <FormatDrawPreview form={toPickerForm(form)} />
         </section>
 
         <section className="tf-section pe-more-wrap">

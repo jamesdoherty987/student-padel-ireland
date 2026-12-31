@@ -178,3 +178,35 @@
   justify-content: flex-end;
   margin-top: 0.25rem;
 }
+
+.edit-times-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.edit-times-compare dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.edit-times-compare dd {
+  margin: 0.15rem 0 0;
+  color: var(--court-deep);
+  font-size: 1.5rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.edit-times-warn {
+  margin: 0;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: #fff4e5;
+  color: #7a3e00;
+  font-size: 0.92rem;
+}

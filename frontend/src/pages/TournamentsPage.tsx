@@ -4,14 +4,17 @@ import { useQuery } from '@tanstack/react-query'
 import NavBar from '../components/NavBar'
 import CreatePrivateEventModal from '../components/CreatePrivateEventModal'
 import CreateTournamentModal from '../components/CreateTournamentModal'
+import ReadyMadePicker from '../components/ReadyMadePicker'
 import { HaveCodeButton } from '../components/JoinCodeModal'
 import { useAuth } from '../context/AuthContext'
 import { usePageSeo } from '../hooks/usePageSeo'
-import { tournamentApi } from '../services/api'
+import { tournamentApi, type Match } from '../services/api'
 import { looksLikeInviteCode, cleanInviteCode } from '../utils/inviteCode'
 import {
+  courtLabel,
   formatDate,
   formatPerPlayerFee,
+  formatTime,
   isTournamentSoldOut,
   listingStatusLabel,
 } from '../utils/format'
@@ -53,6 +56,19 @@ function eventCta(e: HubEvent): { to: string; label: string } {
   }
   if (e.entered) return { to: e.href, label: e.status === 'LIVE' ? 'Play' : 'View' }
   return { to: e.href, label: 'View' }
+}
+
+function NextMatchLine({ m }: { m: Match }) {
+  const names = [m.team_a_name || m.team_a_placeholder, m.team_b_name || m.team_b_placeholder]
+  const other = m.my_side === 'A' ? names[1] : m.my_side === 'B' ? names[0] : null
+  return (
+    <p className="next-up-match">
+      <strong>
+        {formatTime(m.scheduled_start)} · {courtLabel(m.court_name, m.court_number)}
+      </strong>
+      <span>{other ? `vs ${other}` : names.filter(Boolean).join(' vs ')}</span>
+    </p>
+  )
 }
 
 function TourCard({ e }: { e: HubEvent }) {
@@ -102,6 +118,7 @@ export default function TournamentsPage() {
   const [filter, setFilter] = useState<FilterId>(initialFilter)
   const [query, setQuery] = useState('')
   const [showCreate, setShowCreate] = useState(searchParams.get('create') === '1')
+  const [startFrom, setStartFrom] = useState<string | null>(searchParams.get('format'))
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
   const openJoin = searchParams.get('join') === '1'
@@ -137,6 +154,7 @@ export default function TournamentsPage() {
     if (searchParams.get('create') !== '1') return
     const next = new URLSearchParams(searchParams)
     next.delete('create')
+    next.delete('format')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams])
 
@@ -145,7 +163,8 @@ export default function TournamentsPage() {
   useEffect(() => {
     if (searchParams.get('create') !== '1') return
     if (!user) {
-      navigate('/login?next=%2Ftournaments%3Fcreate%3D1', { replace: true })
+      const back = `/tournaments?${searchParams.toString()}`
+      navigate(`/login?next=${encodeURIComponent(back)}`, { replace: true })
       return
     }
     setShowCreate(true)
@@ -160,11 +179,13 @@ export default function TournamentsPage() {
     setFilter('all')
   }, [user, searchParams, setSearchParams])
 
-  const openCreate = () => {
+  const openCreate = (readyMadeId?: string) => {
     if (!user) {
-      navigate('/login?next=%2Ftournaments%3Fcreate%3D1')
+      const back = `/tournaments?create=1${readyMadeId ? `&format=${readyMadeId}` : ''}`
+      navigate(`/login?next=${encodeURIComponent(back)}`)
       return
     }
+    setStartFrom(readyMadeId || null)
     setShowCreate(true)
   }
 
@@ -254,6 +275,17 @@ export default function TournamentsPage() {
     return yourEvents[0] || null
   }, [user, yourEvents])
 
+  // On the day, the hub answers "where do I play next?" without opening the event.
+  const playingSlug =
+    nextUp?.status === 'LIVE' && nextUp.entered ? nextUp.href.replace('/t/', '') : ''
+  const { data: liveView } = useQuery({
+    queryKey: ['player-view', playingSlug, user?.id, 'hub'],
+    queryFn: async () => (await tournamentApi.playerView(playingSlug)).data,
+    enabled: !!playingSlug,
+    refetchInterval: 20000,
+  })
+  const nextMatch = (liveView?.next_match || null) as Match | null
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (looksLikeInviteCode(query)) return []
@@ -314,6 +346,7 @@ export default function TournamentsPage() {
               <div className="next-up-card">
                 <div className="next-up-card-body">
                   <h2>{nextUp.name}</h2>
+                  {playingSlug && nextMatch ? <NextMatchLine m={nextMatch} /> : null}
                   <p className="tour-card-kind">
                     {nextUp.entered ? (
                       <span className="tour-card-in">You’re in</span>
@@ -349,7 +382,7 @@ export default function TournamentsPage() {
             >
               Have a code?
             </HaveCodeButton>
-            <button type="button" className="btn btn-ghost play-action-btn" onClick={openCreate}>
+            <button type="button" className="btn btn-ghost play-action-btn" onClick={() => openCreate()}>
               <i className="fas fa-plus" aria-hidden />
               {isAdmin ? 'New tournament' : 'Host an event'}
             </button>
@@ -386,6 +419,13 @@ export default function TournamentsPage() {
               </div>
             </section>
           )}
+
+          <section className="play-ready-made" aria-label="Ready-made events">
+            <div className="section-head">
+              <h2>Run a ready-made event</h2>
+            </div>
+            <ReadyMadePicker onPick={(event) => openCreate(event.id)} />
+          </section>
         </div>
 
         <section className="play-browse" aria-label="Browse events">
@@ -469,7 +509,7 @@ export default function TournamentsPage() {
               {events.length === 0 && !codeFromSearch && (
                 <div className="header-actions header-actions--tour">
                   <HaveCodeButton className="btn btn-primary btn-sm">Have a code?</HaveCodeButton>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={openCreate}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => openCreate()}>
                     <i className="fas fa-plus" aria-hidden />
                     {isAdmin ? 'New tournament' : 'Host an event'}
                   </button>
@@ -477,7 +517,7 @@ export default function TournamentsPage() {
               )}
               {filter === 'mine' && events.length > 0 && !codeFromSearch && (
                 <div className="header-actions">
-                  <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => openCreate()}>
                     <i className="fas fa-plus" aria-hidden />
                     {isAdmin ? 'New tournament' : 'Host an event'}
                   </button>
@@ -490,6 +530,7 @@ export default function TournamentsPage() {
 
       {showCreate && user && isAdmin && (
         <CreateTournamentModal
+          startFrom={startFrom}
           onClose={closeCreate}
           onToast={showToast}
           onCreated={(msg, id) => {
@@ -501,6 +542,7 @@ export default function TournamentsPage() {
       )}
       {showCreate && user && !isAdmin && (
         <CreatePrivateEventModal
+          startFrom={startFrom}
           onClose={closeCreate}
           onCreated={(msg, id) => {
             showToast(msg)

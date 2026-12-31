@@ -1,4 +1,10 @@
-import { previewDraw, formatGroupSizes, knockoutRoundLabel } from '../utils/drawPreview'
+import {
+  estimateDay,
+  estimateSlots,
+  formatGroupSizes,
+  knockoutRoundLabel,
+  previewDraw,
+} from '../utils/drawPreview'
 import { isSocialFormat } from '../utils/tournamentFormats'
 import type { TournamentFormState } from './TournamentFormFields'
 
@@ -30,7 +36,7 @@ function formatCourtHours(hours: number) {
  */
 export default function FormatDrawPreview({ form, teamCount }: Props) {
   const n = teamCount ?? form.max_teams
-  const preview = previewDraw({
+  const drawOpts = {
     teamCount: n,
     groupSize: form.group_size,
     teamsAdvancePerGroup: form.teams_advance_per_group,
@@ -40,7 +46,19 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
     plateSize: form.plate_size,
     socialRounds: form.social_rounds,
     courts: form.number_of_courts,
-  })
+  }
+  const preview = previewDraw(drawOpts)
+  const day = estimateDay(
+    estimateSlots(drawOpts),
+    form.match_duration_minutes,
+    form.start_time,
+    form.lunch_break_start ? form.lunch_break_minutes : 0,
+  )
+  const dayLine = day ? (
+    <li>
+      <strong>{day}</strong>
+    </li>
+  ) : null
 
   if (!preview.ok) {
     return (
@@ -62,6 +80,7 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
       <aside className="tf-draw-preview" aria-live="polite">
         <h3 className="tf-section-title">Draw summary</h3>
         <ul className="tf-review-list">
+          {dayLine}
           <li>
             {n} {entryLabel}
           </li>
@@ -80,6 +99,7 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
       <aside className="tf-draw-preview" aria-live="polite">
         <h3 className="tf-section-title">Draw summary</h3>
         <ul className="tf-review-list">
+          {dayLine}
           <li>
             <strong>
               {n} {entryLabel}
@@ -108,6 +128,7 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
       <aside className="tf-draw-preview" aria-live="polite">
         <h3 className="tf-section-title">Draw summary</h3>
         <ul className="tf-review-list">
+          {dayLine}
           <li>
             <strong>
               {n} players
@@ -117,10 +138,6 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
           <li>
             ~{form.match_duration_minutes} min matches · {form.number_of_courts} court
             {form.number_of_courts === 1 ? '' : 's'}
-          </li>
-          <li>
-            {formatCourtHours(courtHours(preview.totalMatches, form.match_duration_minutes))} court-hours
-            {form.format === 'MEXICANO' ? ' for round 1' : ' total'}
           </li>
         </ul>
       </aside>
@@ -137,6 +154,7 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
       <h3 className="tf-section-title">Draw summary</h3>
 
       <ul className="tf-review-list">
+        {dayLine}
         <li>
           <strong>
             {n} {entryLabel}
@@ -163,7 +181,7 @@ export default function FormatDrawPreview({ form, teamCount }: Props) {
                 : ''}
             </li>
             <li>
-              {preview.plateSize} teams → Shield
+              {preview.plateSize - preview.byeSlots} teams → Shield, alongside the Cup
               {preview.plateRounds.length
                 ? ` (${preview.plateRounds.map(knockoutRoundLabel).join(' → ')})`
                 : ''}

@@ -1106,6 +1106,39 @@ def _court_label_map(db: Session, tournament_id: UUID) -> dict[int, str]:
     }
 
 
+_ROUND_SIZE = {
+    "FINAL": 1,
+    "SEMI_FINAL": 2,
+    "QUARTER_FINAL": 4,
+    "ROUND_OF_16": 8,
+    "ROUND_OF_32": 16,
+    "ROUND_OF_64": 32,
+}
+_FEEDER_LABEL = {
+    "FINAL": "semi-final",
+    "SEMI_FINAL": "quarter-final",
+    "QUARTER_FINAL": "last 16 match",
+    "ROUND_OF_16": "last 32 match",
+    "ROUND_OF_32": "last 64 match",
+}
+
+
+def _readable_placeholder(m: Match, label: str | None) -> str | None:
+    """Turn stored draw labels into words a player understands (display only)."""
+    if not label:
+        return label
+    for stored, shown in (("Championship seed ", "Cup seed "), ("Plate seed ", "Shield seed ")):
+        if label.startswith(stored):
+            return shown + label[len(stored) :]
+    if label.startswith("Winner match ") and m.round in _FEEDER_LABEL:
+        # Stored number counts through the whole bracket; show the place in its round
+        number = label.rsplit(" ", 1)[-1]
+        if number.isdigit():
+            place = (int(number) - 1) % (2 * _ROUND_SIZE[m.round]) + 1
+            return f"Winner of {_FEEDER_LABEL[m.round]} {place}"
+    return label
+
+
 def _match_out(
     db: Session,
     m: Match,
@@ -1172,8 +1205,8 @@ def _match_out(
         team_b_id=m.team_b_id,
         team_a_name=team_a.name if team_a else None,
         team_b_name=team_b.name if team_b else None,
-        team_a_placeholder=m.team_a_placeholder,
-        team_b_placeholder=m.team_b_placeholder,
+        team_a_placeholder=_readable_placeholder(m, m.team_a_placeholder),
+        team_b_placeholder=_readable_placeholder(m, m.team_b_placeholder),
         status=m.status,
         winner_id=m.winner_id,
         score=score,
@@ -4215,6 +4248,8 @@ def player_submit_score(
         if body.set1_a or body.set1_b:
             if body.set1_a == body.set1_b:
                 raise HTTPException(400, "Score can’t be tied — clear it or pick a winner only")
+            if (winner_id == m.team_a_id) != (body.set1_a > body.set1_b):
+                raise HTTPException(400, "The winner needs the higher score")
 
     if not m.score:
         m.score = MatchScore(match_id=m.id)

@@ -67,6 +67,8 @@ function CourtPanel({ label, matches }: { label: string; matches: Match[] }) {
   const status = current.status
   const board = formatLiveBoardScore(current.score)
   const games = currentSetScores(current.score)
+  const startMs = current.scheduled_start ? new Date(current.scheduled_start).getTime() : NaN
+  const due = status === 'SCHEDULED' && startMs <= now
   const onCourt = isActiveOnCourt(status)
   const hasScore = !!(
     current.score &&
@@ -82,7 +84,9 @@ function CourtPanel({ label, matches }: { label: string; matches: Match[] }) {
         ? { className: 'tv-pill tv-pill-called', label: 'Go now' }
         : status === 'LIVE'
           ? { className: 'tv-pill tv-pill-live', label: 'Live' }
-          : { className: 'tv-pill tv-pill-next', label: 'Next' }
+          : due
+            ? { className: 'tv-pill tv-pill-called', label: 'Now' }
+            : { className: 'tv-pill tv-pill-next', label: 'Next' }
 
   return (
     <article

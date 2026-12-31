@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Match } from '../services/api'
 import {
+  courtLabel,
   formatMatchScore,
   formatTime,
   knockoutRoundBare,
@@ -132,7 +133,12 @@ function MatchCard({
   if (match.status === 'LIVE') statusNote = 'Live'
   else if (match.status === 'CALLED') statusNote = 'Ready'
   else if (match.status === 'AWAITING_CONFIRM') statusNote = 'Confirming'
-  else if (!done && match.scheduled_start) statusNote = formatTime(match.scheduled_start)
+  else if (!done && match.scheduled_start) {
+    statusNote = formatTime(match.scheduled_start)
+    if (match.court_number != null) {
+      statusNote += ` · ${courtLabel(match.court_name, match.court_number)}`
+    }
+  }
 
   const className = [
     'tb-match',

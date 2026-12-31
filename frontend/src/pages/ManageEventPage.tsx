@@ -9,6 +9,7 @@ import CreateTournamentModal from '../components/CreateTournamentModal'
 import EditTimesModal from '../components/EditTimesModal'
 import EditTournamentModal from '../components/EditTournamentModal'
 import ScoreStep from '../components/ScoreStep'
+import SimpleScorePad, { simpleScoreError } from '../components/SimpleScorePad'
 import SponsorStrip from '../components/SponsorStrip'
 import TournamentBracket from '../components/TournamentBracket'
 import GenerateDrawModal from '../components/GenerateDrawModal'
@@ -276,6 +277,15 @@ function resolveCurrentSet(form: {
   return selected
 }
 
+/** Scheduled match whose start time has come. */
+function isDue(m: Match, nowMs: number) {
+  return (
+    m.status === 'SCHEDULED' &&
+    !!m.scheduled_start &&
+    new Date(m.scheduled_start).getTime() <= nowMs
+  )
+}
+
 export default function ManageEventPage() {
   const { user, loading: authLoading } = useAuth()
   const qc = useQueryClient()
@@ -343,6 +353,9 @@ export default function ManageEventPage() {
   const [entriesCheckInFilter, setEntriesCheckInFilter] = useState<'all' | 'in' | 'out'>('all')
   const [entriesQuery, setEntriesQuery] = useState('')
   const [entriesSort, setEntriesSort] = useState<'newest' | 'oldest' | 'name'>('newest')
+  /** null = follow the day: open before play, folded once results come in */
+  /** Remembers a manual open/close for one event only. */
+  const [checkInToggle, setCheckInToggle] = useState<{ id: string; open: boolean } | null>(null)
   const [checkInFilter, setCheckInFilter] = useState<'all' | 'out' | 'in'>('out')
   const [checkInQuery, setCheckInQuery] = useState('')
   const [orgPanel, setOrgPanel] = useState<OrgPanel>('registration')
@@ -458,7 +471,7 @@ export default function ManageEventPage() {
 
   const active = selectedId
     ? tournaments.find((t) => t.tournament.id === selectedId) || null
-    : tournaments[0] || null
+    : tournaments.find((t) => t.tournament.status === 'LIVE') || tournaments[0] || null
   const tid = active?.tournament.id
   const slug = active?.tournament.slug
 
@@ -1058,15 +1071,13 @@ export default function ManageEventPage() {
     setScoreError('')
     if (scoreForm.status === 'COMPLETED' || scoreForm.status === 'WALKOVER') {
       if (scoringMode === 'SIMPLE') {
-        if (!scoreForm.winner_id) {
-          setScoreError('Tap who won.')
-          return
-        }
-        if (
-          scoreForm.set1_a === scoreForm.set1_b &&
-          (scoreForm.set1_a > 0 || scoreForm.set1_b > 0)
-        ) {
-          setScoreError('Score can’t be tied — change it or leave both at 0.')
+        const problem = simpleScoreError(
+          { a: scoreForm.set1_a, b: scoreForm.set1_b, winnerId: scoreForm.winner_id },
+          { a: scoreMatch.team_a_id, b: scoreMatch.team_b_id },
+          scoreMatch.stage === 'SOCIAL' && scoreForm.status === 'COMPLETED',
+        )
+        if (problem) {
+          setScoreError(problem)
           return
         }
       } else if (scoreForm.status === 'COMPLETED') {
@@ -1776,6 +1787,12 @@ export default function ManageEventPage() {
         kind,
       })
     }
+    // Whoever is due first comes first, so the next score to collect is on top.
+    slots.sort(
+      (a, b) =>
+        (a.match.scheduled_start || '').localeCompare(b.match.scheduled_start || '') ||
+        (a.match.court_number || 0) - (b.match.court_number || 0),
+    )
     for (const m of unassigned) {
       slots.push({
         courtKey: `u-${m.id}`,
@@ -1789,9 +1806,10 @@ export default function ManageEventPage() {
 
   const courtsideTitle = useMemo(() => {
     if (courtsideNow.some((s) => s.kind === 'live' || s.kind === 'called')) return 'On court'
+    if (courtsideNow.some((s) => isDue(s.match, nowMs))) return 'On court'
     if (courtsideNow.length > 0) return 'Up next'
     return 'Courts'
-  }, [courtsideNow])
+  }, [courtsideNow, nowMs])
 
   const paymentLabel = (team: TournamentTeam) => {
     if (team.payment_via === 'pay_on_arrival') return 'Not paid · venue'
@@ -2110,6 +2128,7 @@ export default function ManageEventPage() {
 
   const scrollToCheckIn = () => {
     setOrgPanel('day-of')
+    setCheckInToggle({ id: tid || '', open: true })
     window.setTimeout(() => {
       const target = document.getElementById('org-checkin')
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -2357,7 +2376,7 @@ export default function ManageEventPage() {
             Saving…
           </span>
         ) : null}
-        {!done && !pending && !savingThis && (
+        {!done && !pending && !savingThis && m.stage !== 'SOCIAL' && !compact && (
           <div className="org-quick-wins" role="group" aria-label="Declare winner">
             <button
               type="button"
@@ -2391,10 +2410,10 @@ export default function ManageEventPage() {
             </button>
           </div>
         )}
-        {!done && (pending || !compact) && !savingThis && (
+        {!done && !savingThis && (
           <button
             type="button"
-            className={`btn btn-sm org-action-btn ${pending ? 'btn-primary' : 'btn-ghost'}`}
+            className="btn btn-sm btn-primary org-action-btn org-score-btn"
             onClick={(e) => {
               e.stopPropagation()
               if (pending) confirmPendingScore(m)
@@ -2403,7 +2422,7 @@ export default function ManageEventPage() {
             title={pending ? 'Confirm the player-submitted score' : 'Add or edit score'}
             disabled={busyThis}
           >
-            {pending ? 'Confirm' : 'Score'}
+            {pending ? 'Confirm' : 'Enter score'}
           </button>
         )}
         {pending && !compact && !savingThis && (
@@ -2462,6 +2481,122 @@ export default function ManageEventPage() {
       </div>
     )
   }
+
+  const checkInOpen = checkInToggle && checkInToggle.id === tid ? checkInToggle.open : dayOps.done === 0
+  const checkInSection = checkInPool.length > 0 ? (
+                <details
+                  id="org-checkin"
+                              className={`org-section org-checkin${awaitingCheckInCount > 0 ? ' needs-you' : ''}`}
+                  open={checkInOpen}
+                >
+                  <summary
+                    className="org-section-head"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      setCheckInToggle({ id: tid || '', open: !checkInOpen })
+                    }}
+                  >
+                    <h2>Check-in</h2>
+                    <span className="org-checkin-count">
+                      {checkedInCount}/{checkInPool.length}
+                      {awaitingCheckInCount > 0 ? ` · ${awaitingCheckInCount} out` : ' · all in'}
+                    </span>
+                  </summary>
+                  <div className="org-checkin-toolbar">
+                    <input
+                      id="checkin-search"
+                      className="form-input org-checkin-search"
+                      type="search"
+                      placeholder="Search…"
+                      value={checkInQuery}
+                      onChange={(e) => setCheckInQuery(e.target.value)}
+                      autoComplete="off"
+                      aria-label="Search check-in"
+                      enterKeyHint="search"
+                    />
+                    <label className="org-entries-filter org-checkin-filter">
+                      <span className="visually-hidden">Check-in filter</span>
+                      <select
+                        className="form-select"
+                        value={checkInFilter}
+                        onChange={(e) => setCheckInFilter(e.target.value as 'all' | 'out' | 'in')}
+                        aria-label="Check-in filter"
+                      >
+                        <option value="out">Out ({awaitingCheckInCount})</option>
+                        <option value="in">In ({checkedInCount})</option>
+                        <option value="all">All</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="org-table org-checkin-table">
+                    {checkInRows.map((team) => {
+                      const owesOnArrival = team.payment_via === 'pay_on_arrival'
+                      return (
+                        <div
+                          key={team.id}
+                          className={`org-row org-checkin-row${team.checked_in ? ' is-in' : ''}`}
+                        >
+                          <div>
+                            <strong>{team.name}</strong>
+                            <span>{team.player_names?.join(' / ')}</span>
+                            {owesOnArrival ? (
+                              <span className="badge badge-warn">Pay</span>
+                            ) : null}
+                          </div>
+                          <div className="org-row-right org-pay-actions">
+                            {team.checked_in ? (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm org-action-btn"
+                                disabled={checkInMut.isPending}
+                                title="Undo check-in"
+                                onClick={() =>
+                                  checkInMut.mutate({ teamId: team.id, present: false })
+                                }
+                              >
+                                Undo
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-dark btn-sm org-action-btn"
+                                disabled={checkInMut.isPending}
+                                onClick={() => {
+                                  if (owesOnArrival) {
+                                    void confirmDialog({
+                                      title: 'Still owes?',
+                                      message: `${team.name} hasn’t paid at the venue. Check in anyway?`,
+                                      confirmLabel: 'Check in',
+                                    }).then((ok) => {
+                                      if (ok)
+                                        checkInMut.mutate({ teamId: team.id, present: true })
+                                    })
+                                    return
+                                  }
+                                  checkInMut.mutate({ teamId: team.id, present: true })
+                                }}
+                              >
+                                In
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {checkInRows.length === 0 && (
+                      <p className="muted">
+                        {checkInQuery.trim()
+                          ? 'No match.'
+                          : checkInFilter === 'out'
+                            ? 'All in.'
+                            : checkInFilter === 'in'
+                              ? 'Nobody yet.'
+                              : 'No entries.'}
+                      </p>
+                    )}
+                  </div>
+                </details>
+              ) : null
 
   const deskSyncing =
     scoreMut.isPending || seedKnockoutMut.isPending || moveMut.isPending
@@ -2695,7 +2830,7 @@ export default function ManageEventPage() {
                   {canMarkDone ? (
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className={`btn ${dayOps.open > 0 ? 'btn-ghost' : 'btn-primary'}`}
                       onClick={confirmComplete}
                       disabled={completeMut.isPending}
                     >
@@ -2794,7 +2929,16 @@ export default function ManageEventPage() {
                     </p>
                   ) : canMarkDone ? (
                     <p>
-                      <strong>Next:</strong> When play is done, tap Finish.
+                      {dayOps.open > 0 ? (
+                        <>
+                          <strong>Next:</strong> Enter scores as matches finish. {dayOps.open} ready to
+                          play.
+                        </>
+                      ) : (
+                        <>
+                          <strong>Next:</strong> When play is done, tap Finish.
+                        </>
+                      )}
                     </p>
                   ) : null}
                 </div>
@@ -3912,8 +4056,8 @@ export default function ManageEventPage() {
                 <div className="org-control-banner is-prep" role="status">
                   <strong>Next Mexicano round</strong>
                   <p>
-                    Round {currentSocialRound} is finished. Generate round {currentSocialRound + 1}{' '}
-                    from the current leaderboard (1+4 vs 2+3 on each court).
+                    Round {currentSocialRound} is finished. The next round normally appears by itself. If
+                    it hasn’t, add it here.
                   </p>
                   <button
                     type="button"
@@ -3923,7 +4067,7 @@ export default function ManageEventPage() {
                   >
                     {socialNextRoundMut.isPending
                       ? 'Scheduling…'
-                      : `Generate round ${currentSocialRound + 1}`}
+                      : `Add round ${currentSocialRound + 1}`}
                   </button>
                 </div>
               ) : null}
@@ -4065,113 +4209,7 @@ export default function ManageEventPage() {
                 </section>
               )}
 
-              {checkInPool.length > 0 && (
-                <section
-                  id="org-checkin"
-                  className={`org-section org-checkin${awaitingCheckInCount > 0 ? ' needs-you' : ''}`}
-                >
-                  <div className="org-section-head">
-                    <h2>Check-in</h2>
-                    <span className="org-checkin-count">
-                      {checkedInCount}/{checkInPool.length}
-                      {awaitingCheckInCount > 0 ? ` · ${awaitingCheckInCount} out` : ' · all in'}
-                    </span>
-                  </div>
-                  <div className="org-checkin-toolbar">
-                    <input
-                      id="checkin-search"
-                      className="form-input org-checkin-search"
-                      type="search"
-                      placeholder="Search…"
-                      value={checkInQuery}
-                      onChange={(e) => setCheckInQuery(e.target.value)}
-                      autoComplete="off"
-                      aria-label="Search check-in"
-                      enterKeyHint="search"
-                    />
-                    <label className="org-entries-filter org-checkin-filter">
-                      <span className="visually-hidden">Check-in filter</span>
-                      <select
-                        className="form-select"
-                        value={checkInFilter}
-                        onChange={(e) => setCheckInFilter(e.target.value as 'all' | 'out' | 'in')}
-                        aria-label="Check-in filter"
-                      >
-                        <option value="out">Out ({awaitingCheckInCount})</option>
-                        <option value="in">In ({checkedInCount})</option>
-                        <option value="all">All</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div className="org-table org-checkin-table">
-                    {checkInRows.map((team) => {
-                      const owesOnArrival = team.payment_via === 'pay_on_arrival'
-                      return (
-                        <div
-                          key={team.id}
-                          className={`org-row org-checkin-row${team.checked_in ? ' is-in' : ''}`}
-                        >
-                          <div>
-                            <strong>{team.name}</strong>
-                            <span>{team.player_names?.join(' / ')}</span>
-                            {owesOnArrival ? (
-                              <span className="badge badge-warn">Pay</span>
-                            ) : null}
-                          </div>
-                          <div className="org-row-right org-pay-actions">
-                            {team.checked_in ? (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm org-action-btn"
-                                disabled={checkInMut.isPending}
-                                title="Undo check-in"
-                                onClick={() =>
-                                  checkInMut.mutate({ teamId: team.id, present: false })
-                                }
-                              >
-                                Undo
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-dark btn-sm org-action-btn"
-                                disabled={checkInMut.isPending}
-                                onClick={() => {
-                                  if (owesOnArrival) {
-                                    void confirmDialog({
-                                      title: 'Still owes?',
-                                      message: `${team.name} hasn’t paid at the venue. Check in anyway?`,
-                                      confirmLabel: 'Check in',
-                                    }).then((ok) => {
-                                      if (ok)
-                                        checkInMut.mutate({ teamId: team.id, present: true })
-                                    })
-                                    return
-                                  }
-                                  checkInMut.mutate({ teamId: team.id, present: true })
-                                }}
-                              >
-                                In
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })}
-                    {checkInRows.length === 0 && (
-                      <p className="muted">
-                        {checkInQuery.trim()
-                          ? 'No match.'
-                          : checkInFilter === 'out'
-                            ? 'All in.'
-                            : checkInFilter === 'in'
-                              ? 'Nobody yet.'
-                              : 'No entries.'}
-                      </p>
-                    )}
-                  </div>
-                </section>
-              )}
+              {dayOps.done === 0 ? checkInSection : null}
 
               {courtsideNow.length > 0 && (
                 <section className="org-section org-now-board">
@@ -4227,7 +4265,9 @@ export default function ManageEventPage() {
                                   ? 'Live'
                                   : slot.kind === 'called'
                                     ? 'Go now'
-                                    : 'Next'}
+                                    : isDue(m, nowMs)
+                                      ? 'Now'
+                                      : 'Next'}
                             </span>
                           </div>
                           <p className="org-now-round">{knockoutRoundLabel(m.round, m.stage)}</p>
@@ -4276,7 +4316,7 @@ export default function ManageEventPage() {
                         className="btn btn-ghost btn-sm"
                         onClick={() => setShowEditTimes(true)}
                       >
-                        Edit times
+                        Fill courts &amp; times
                       </button>
                     ) : null}
                   </div>
@@ -4556,6 +4596,8 @@ export default function ManageEventPage() {
                   </div>
                 )}
               </section>
+
+              {dayOps.done > 0 ? checkInSection : null}
 
               <details className="org-section org-announce-block">
                 <summary className="org-section-head">
@@ -5268,7 +5310,10 @@ export default function ManageEventPage() {
               </p>
             ) : (
               <p className="muted-note" style={{ marginTop: 0 }}>
-                Tap who won. Score optional.
+                {knockoutRoundLabel(scoreMatch.round, scoreMatch.stage)}
+                {' · '}
+                {courtLabel(scoreMatch.court_name, scoreMatch.court_number)}
+                {scoreMatch.scheduled_start ? ` · ${formatTime(scoreMatch.scheduled_start)}` : ''}
               </p>
             )}
             {(() => {
@@ -5288,6 +5333,31 @@ export default function ManageEventPage() {
               )
               return (
                 <>
+                  {scoringMode === 'SIMPLE' ? (
+                    <SimpleScorePad
+                      sideA={{ id: scoreMatch.team_a_id || '', name: scoreMatch.team_a_name || 'Team A' }}
+                      sideB={{ id: scoreMatch.team_b_id || '', name: scoreMatch.team_b_name || 'Team B' }}
+                      value={{
+                        a: scoreForm.set1_a,
+                        b: scoreForm.set1_b,
+                        winnerId: scoreForm.winner_id,
+                      }}
+                      target={tournamentDetail?.points_to_win}
+                      pointsRequired={
+                        scoreMatch.stage === 'SOCIAL' && scoreForm.status !== 'WALKOVER'
+                      }
+                      disabled={scoreMut.isPending}
+                      onChange={(v) => {
+                        setScoreError('')
+                        setScoreForm({
+                          ...scoreForm,
+                          set1_a: v.a,
+                          set1_b: v.b,
+                          winner_id: v.winnerId,
+                        })
+                      }}
+                    />
+                  ) : (
                   <div className="score-team-grid" role="group" aria-label="Who won">
                     <div
                       className={`score-team-card ${
@@ -5306,27 +5376,6 @@ export default function ManageEventPage() {
                         </span>
                         <strong>{scoreMatch.team_a_name || 'Team A'}</strong>
                       </button>
-                      {scoringMode === 'SIMPLE' && (
-                        <div className="score-team-points">
-                          <span className="score-team-points-label">Score</span>
-                          <ScoreStep
-                            label={`${scoreMatch.team_a_name || 'Team A'} score`}
-                            value={scoreForm.set1_a}
-                            max={99}
-                            onChange={(n) => {
-                              const next = {
-                                ...scoreForm,
-                                set1_a: n,
-                                status: 'COMPLETED' as string,
-                              }
-                              if (n > scoreForm.set1_b) next.winner_id = scoreMatch.team_a_id || ''
-                              else if (n < scoreForm.set1_b)
-                                next.winner_id = scoreMatch.team_b_id || ''
-                              setScoreForm(next)
-                            }}
-                          />
-                        </div>
-                      )}
                     </div>
                     <div
                       className={`score-team-card ${
@@ -5345,29 +5394,9 @@ export default function ManageEventPage() {
                         </span>
                         <strong>{scoreMatch.team_b_name || 'Team B'}</strong>
                       </button>
-                      {scoringMode === 'SIMPLE' && (
-                        <div className="score-team-points">
-                          <span className="score-team-points-label">Score</span>
-                          <ScoreStep
-                            label={`${scoreMatch.team_b_name || 'Team B'} score`}
-                            value={scoreForm.set1_b}
-                            max={99}
-                            onChange={(n) => {
-                              const next = {
-                                ...scoreForm,
-                                set1_b: n,
-                                status: 'COMPLETED' as string,
-                              }
-                              if (n > scoreForm.set1_a) next.winner_id = scoreMatch.team_b_id || ''
-                              else if (n < scoreForm.set1_a)
-                                next.winner_id = scoreMatch.team_a_id || ''
-                              setScoreForm(next)
-                            }}
-                          />
-                        </div>
-                      )}
                     </div>
                   </div>
+                  )}
                   <div className="org-score-meta">
                     <button
                       type="button"
@@ -5383,7 +5412,7 @@ export default function ManageEventPage() {
                     </button>
                     {winnerName && !hasAnyScore ? (
                       <span className="muted-note org-score-hint">
-                        No score — {winnerName} still advances.
+                        {scoreMatch.stage === 'SOCIAL' && scoreForm.status !== 'WALKOVER' ? 'Points decide the leaderboard, so add the score.' : `No score — ${winnerName} still gets the win.`}
                       </span>
                     ) : null}
                   </div>

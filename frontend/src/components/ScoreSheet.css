@@ -354,3 +354,181 @@
     flex: 1 1 0;
   }
 }
+
+/* One-score result entry (SimpleScorePad) */
+.ssp {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.35rem;
+}
+
+.ssp-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.ssp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem 0.4rem 0.4rem;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+}
+
+.ssp-row.is-winner {
+  border-color: var(--court-deep);
+  background: rgba(200, 230, 0, 0.16);
+}
+
+.ssp-team {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 56px;
+  padding: 0.35rem 0.3rem;
+  border: 0;
+  background: transparent;
+  color: var(--court-deep);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ssp-team-text {
+  min-width: 0;
+}
+
+.ssp-team strong {
+  display: block;
+  font-size: 1rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.ssp-tag {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.ssp-check {
+  flex: 0 0 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 2px solid rgba(11, 61, 46, 0.3);
+  border-radius: 50%;
+  font-weight: 800;
+  font-size: 0.85rem;
+}
+
+.ssp-row.is-winner .ssp-check {
+  border-color: var(--court-deep);
+  background: var(--court-deep);
+  color: #fff;
+}
+
+.ssp-row .pl-score-step {
+  flex: 0 0 auto;
+}
+
+.ssp-row .pl-score-step-input {
+  width: 52px;
+  padding-inline: 0.2rem;
+}
+
+.ssp-quick p {
+  margin: 0 0 0.4rem;
+  font-size: 0.92rem;
+  color: var(--ink-soft);
+}
+
+.ssp-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.ssp-quick-grid button {
+  min-height: 44px;
+  border: 1.5px solid rgba(11, 61, 46, 0.16);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--court-deep);
+  font: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ssp-quick-grid button.is-on {
+  background: var(--court-deep);
+  border-color: var(--court-deep);
+  color: #fff;
+}
+
+.ssp button:focus-visible,
+.pl-score-step-btn:focus-visible {
+  outline: 3px solid var(--ball-dark);
+  outline-offset: 2px;
+}
+
+@media (max-width: 360px) {
+  .ssp-row .pl-score-step-btn {
+    width: 40px;
+  }
+  .ssp-row .pl-score-step-input {
+    width: 44px;
+  }
+}
+
+/* One row: the pad gets the height, and Send stays under the right thumb */
+.pl-score-sheet .pl-score-actions,
+.pl-score-actions {
+  display: flex;
+  flex-direction: row-reverse;
+  flex-wrap: nowrap;
+}
+
+.pl-score-sheet .pl-score-actions .btn,
+.pl-score-actions .btn {
+  flex: 1 1 0;
+  width: auto;
+}
+
+.pl-score-sheet .pl-score-actions .btn-primary,
+.pl-score-actions .btn-primary {
+  flex-grow: 2;
+}
+
+/* Small phones: names get the room. Tap the score to type, or use the buttons below. */
+@media (max-width: 400px) {
+  .ssp-row .pl-score-step-btn {
+    display: none;
+  }
+
+  .ssp-team strong {
+    font-size: 0.95rem;
+  }
+}
+
+.ssp-quick {
+  scroll-margin-bottom: 5.5rem;
+}
+
+/* Cover the sheet's own bottom padding so nothing shows under the buttons */
+.pl-score-sheet .pl-score-actions {
+  bottom: calc(-1 * max(1.25rem, env(safe-area-inset-bottom)));
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  margin-bottom: calc(-1 * max(1.25rem, env(safe-area-inset-bottom)));
+  background: var(--white);
+}

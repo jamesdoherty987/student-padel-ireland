@@ -5,6 +5,27 @@ function nextPowerOfTwo(n: number) {
   return 1 << (32 - Math.clz32(n - 1))
 }
 
+/**
+ * Fit Cup + Shield to the teams that entered (mirrors the server).
+ * The Cup is always full; a short field means a smaller Shield, with byes for its top seeds.
+ */
+export function fitCupAndShield(teamCount: number, championshipSize: number, plateSize: number) {
+  if (teamCount < 4) return null
+  let cup = nextPowerOfTwo(Math.max(2, championshipSize))
+  let shield = nextPowerOfTwo(Math.max(2, plateSize))
+  while (teamCount - cup < 2) cup /= 2
+  const left = teamCount - cup
+  if (left < shield) shield = nextPowerOfTwo(left)
+  return { cup, shield, byes: Math.max(0, shield - left) }
+}
+
+function cupShieldNote(fit: { cup: number; shield: number; byes: number }) {
+  const inShield = fit.shield - fit.byes
+  return `${fit.cup} → Cup · ${inShield} → Shield${
+    fit.byes ? ` · ${fit.byes} Shield bye${fit.byes === 1 ? '' : 's'}` : ''
+  } · played side by side`
+}
+
 function knockoutRoundNames(bracketSize: number): string[] {
   const names: Record<number, string[]> = {
     2: ['FINAL'],
@@ -148,7 +169,7 @@ export function previewDraw(opts: {
     const bracketSize = nextPowerOfTwo(teamCount)
     const byeSlots = bracketSize - teamCount
     const rounds = knockoutRoundNames(bracketSize)
-    const knockoutMatches = bracketSize - 1
+    const knockoutMatches = teamCount - 1
     return {
       ok: true,
       format,
@@ -243,22 +264,21 @@ export function previewDraw(opts: {
   }
 
   if (enablePlate && format === 'GROUP_KNOCKOUT') {
-    const champ = nextPowerOfTwo(Math.max(2, championshipSize))
-    const plate = nextPowerOfTwo(Math.max(2, plateSize))
-    const needed = champ + plate
-    if (needed > teamCount) {
+    const fit = fitCupAndShield(teamCount, championshipSize, plateSize)
+    if (!fit) {
       return empty({
-        error: `Cup (${champ}) + Shield (${plate}) need ${needed} teams, but only ${teamCount} are entered`,
+        error: 'Cup + Shield needs at least 4 teams',
         groupCount: groupSizes.length,
         groupSizes,
         groupMatches,
         enablePlate: true,
       })
     }
+    const { cup: champ, shield: plate } = fit
     const knockoutRounds = knockoutRoundNames(champ)
     const plateRounds = knockoutRoundNames(plate)
     const knockoutMatches = champ - 1
-    const plateMatches = plate - 1
+    const plateMatches = plate - 1 - fit.byes
     return {
       ok: true,
       format,
@@ -269,9 +289,9 @@ export function previewDraw(opts: {
       advancePerGroup: 0,
       advanceAdjusted: false,
       requestedAdvance: 0,
-      advancing: needed,
+      advancing: champ + plate - fit.byes,
       bracketSize: champ,
-      byeSlots: 0,
+      byeSlots: fit.byes,
       knockoutRounds,
       knockoutMatches,
       plateRounds,
@@ -280,7 +300,7 @@ export function previewDraw(opts: {
       championshipSize: champ,
       plateSize: plate,
       totalMatches: groupMatches + knockoutMatches + plateMatches,
-      note: `${champ} → Cup · ${plate} → Shield`,
+      note: cupShieldNote(fit),
     }
   }
 
@@ -318,7 +338,7 @@ export function previewDraw(opts: {
   const bracketSize = nextPowerOfTwo(advancing)
   const byeSlots = bracketSize - advancing
   const knockoutRounds = knockoutRoundNames(bracketSize)
-  const knockoutMatches = bracketSize - 1
+  const knockoutMatches = advancing - 1
 
   return {
     ok: true,
@@ -443,13 +463,11 @@ export function liveDrawStats(opts: {
   }
 
   if (enablePlate) {
-    const champ = nextPowerOfTwo(Math.max(2, championshipSize))
-    const plate = nextPowerOfTwo(Math.max(2, plateSize))
-    const needed = champ + plate
-    if (needed > teamCount) {
+    const fit = fitCupAndShield(teamCount, championshipSize, plateSize)
+    if (!fit) {
       return {
         ok: false,
-        error: `Cup (${champ}) + Shield (${plate}) need ${needed} teams, but only ${teamCount} are entered`,
+        error: 'Cup + Shield needs at least 4 teams',
         groupCount: groupSizes.length,
         groupSizes,
         groupMatches,
@@ -460,11 +478,12 @@ export function liveDrawStats(opts: {
         knockoutRounds: [],
         plateRounds: [],
         enablePlate: true,
-        championshipSize: champ,
-        plateSize: plate,
+        championshipSize: 0,
+        plateSize: 0,
         totalMatches: groupMatches,
       }
     }
+    const { cup: champ, shield: plate } = fit
     return {
       ok: true,
       groupCount: groupSizes.length,
@@ -479,8 +498,8 @@ export function liveDrawStats(opts: {
       enablePlate: true,
       championshipSize: champ,
       plateSize: plate,
-      totalMatches: groupMatches + (champ - 1) + (plate - 1),
-      note: `${champ} → Cup · ${plate} → Shield`,
+      totalMatches: groupMatches + (champ - 1) + (plate - 1 - fit.byes),
+      note: cupShieldNote(fit),
     }
   }
 
@@ -524,7 +543,7 @@ export function liveDrawStats(opts: {
     enablePlate: false,
     championshipSize: 0,
     plateSize: 0,
-    totalMatches: groupMatches + (bracketSize - 1),
+    totalMatches: groupMatches + (advancing - 1),
   }
 }
 
@@ -548,4 +567,101 @@ export function knockoutRoundLabel(round: string): string {
     ROUND_OF_64: 'Round of 64',
   }
   return map[round] || round.replace(/_/g, ' ').toLowerCase()
+}
+
+/** Slots a set of knockouts needs when they share every court (earliest rounds first). */
+function bracketSlots(brackets: Array<{ size: number; byes: number }>, courts: number) {
+  type Node = { level: number; feeders: number[]; bye: boolean; slot: number }
+  const nodes: Node[] = []
+  for (const { size, byes } of brackets) {
+    if (size < 2) continue
+    let prev: number[] = []
+    let level = Math.round(Math.log2(size))
+    for (let count = size / 2; count >= 1; count /= 2) {
+      const row: number[] = []
+      for (let i = 0; i < count; i += 1) {
+        const first = prev.length === 0
+        row.push(nodes.length)
+        nodes.push({
+          level,
+          feeders: first ? [] : [prev[i * 2], prev[i * 2 + 1]],
+          bye: first && i < byes,
+          slot: first && i < byes ? -1 : Number.POSITIVE_INFINITY,
+        })
+      }
+      prev = row
+      level -= 1
+    }
+  }
+  let slot = 0
+  while (nodes.some((n) => n.slot === Number.POSITIVE_INFINITY) && slot < 500) {
+    nodes
+      .filter(
+        (n) =>
+          n.slot === Number.POSITIVE_INFINITY && n.feeders.every((f) => nodes[f].slot < slot),
+      )
+      .sort((a, b) => b.level - a.level)
+      .slice(0, courts)
+      .forEach((n) => {
+        n.slot = slot
+      })
+    slot += 1
+  }
+  return slot
+}
+
+/** Back-to-back match slots the whole draw needs. Null when it can't be drawn. */
+export function estimateSlots(
+  opts: Parameters<typeof previewDraw>[0] & { courts: number },
+): number | null {
+  const p = previewDraw(opts)
+  if (!p.ok) return null
+  const courts = Math.max(1, opts.courts)
+  if (isSocial(p.format)) return Math.max(1, opts.socialRounds ?? 8)
+  let slots = 0
+  if (p.groupMatches > 0) {
+    const longestGroup = Math.max(...p.groupSizes.map((n) => (n % 2 ? n : n - 1)))
+    const usable = Math.min(
+      courts,
+      p.groupSizes.reduce((sum, n) => sum + Math.floor(n / 2), 0),
+    )
+    slots += Math.max(longestGroup, Math.ceil(p.groupMatches / usable))
+  }
+  if (p.enablePlate) {
+    slots += bracketSlots(
+      [
+        { size: p.championshipSize, byes: 0 },
+        { size: p.plateSize, byes: p.byeSlots },
+      ],
+      courts,
+    )
+  } else if (p.bracketSize > 1) {
+    slots += bracketSlots([{ size: p.bracketSize, byes: p.byeSlots }], courts)
+  }
+  return slots
+}
+
+function isSocial(format: string) {
+  return format === 'AMERICANO' || format === 'MEXICANO'
+}
+
+/** Rough day length, e.g. "10:00 to about 14:20 (4 h 20 min)". */
+export function estimateDay(
+  slots: number | null,
+  matchMinutes: number,
+  startTime?: string | null,
+  lunchMinutes = 0,
+): string | null {
+  if (!slots || matchMinutes < 1) return null
+  const mins = slots * matchMinutes + Math.max(0, lunchMinutes)
+  const h = Math.floor(mins / 60)
+  const m = mins % 60
+  const length = [h ? `${h} h` : '', m ? `${m} min` : ''].filter(Boolean).join(' ')
+  const start = /^(\d{1,2}):(\d{2})/.exec(startTime || '')
+  if (!start) return `About ${length}`
+  const end = Number(start[1]) * 60 + Number(start[2]) + mins
+  if (end >= 24 * 60) return `About ${length} – runs past midnight`
+  const clock = (t: number) =>
+    `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
+  return `${clock(end - mins)} to about ${clock(end)} (${length})`
 }

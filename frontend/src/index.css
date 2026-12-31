@@ -905,6 +905,20 @@ html.native-app .btn-xs {
   line-height: 1.15;
 }
 
+/* Narrow bars: wrap onto two lines rather than cutting the name off */
+.app-topbar-brand .brand-logo-text,
+.app-sidebar-brand .brand-logo-text {
+  white-space: normal;
+  text-overflow: clip;
+  font-size: 0.86rem;
+  line-height: 1.1;
+  max-width: 8.5rem;
+}
+
+.app-sidebar-brand .brand-logo-text {
+  font-size: 0.72rem;
+}
+
 .app-nav-links {
   display: flex;
   align-items: center;
