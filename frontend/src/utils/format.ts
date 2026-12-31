@@ -20,6 +20,7 @@ export function perPlayerFeeCents(entryFeeCents: number, playFormat: string = 'D
 
 /** e.g. "€25/player" */
 export function formatPerPlayerFee(entryFeeCents: number, currency = 'EUR', playFormat: string = 'DOUBLES') {
+  if (entryFeeCents <= 0) return 'Free'
   return `${formatMoney(Math.round(perPlayerFeeCents(entryFeeCents, playFormat)), currency)}/player`
 }
 

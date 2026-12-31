@@ -461,13 +461,15 @@ export default function GenerateDrawModal({
         )}
         {liveStats?.ok && (
           <>
-            <div>
-              <span>Groups</span>
-              <strong>
-                {liveStats.groupCount}{' '}
-                <span className="org-gen-sub">({formatGroupSizes(liveStats.groupSizes)})</span>
-              </strong>
-            </div>
+            {liveStats.groupCount > 0 ? (
+              <div>
+                <span>Groups</span>
+                <strong>
+                  {liveStats.groupCount}{' '}
+                  <span className="org-gen-sub">({formatGroupSizes(liveStats.groupSizes)})</span>
+                </strong>
+              </div>
+            ) : null}
             <div>
               <span>Matches</span>
               <strong>{liveStats.totalMatches}</strong>

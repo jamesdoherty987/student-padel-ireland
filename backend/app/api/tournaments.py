@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -93,6 +93,7 @@ from app.schemas import (
     InviteResolveOut,
     MatchMove,
     MatchOut,
+    ScheduleRepackOut,
     ScheduleShiftOut,
     ScheduleShiftRequest,
     SwapBracketTeamsRequest,
@@ -1105,6 +1106,39 @@ def _court_label_map(db: Session, tournament_id: UUID) -> dict[int, str]:
     }
 
 
+_ROUND_SIZE = {
+    "FINAL": 1,
+    "SEMI_FINAL": 2,
+    "QUARTER_FINAL": 4,
+    "ROUND_OF_16": 8,
+    "ROUND_OF_32": 16,
+    "ROUND_OF_64": 32,
+}
+_FEEDER_LABEL = {
+    "FINAL": "semi-final",
+    "SEMI_FINAL": "quarter-final",
+    "QUARTER_FINAL": "last 16 match",
+    "ROUND_OF_16": "last 32 match",
+    "ROUND_OF_32": "last 64 match",
+}
+
+
+def _readable_placeholder(m: Match, label: str | None) -> str | None:
+    """Turn stored draw labels into words a player understands (display only)."""
+    if not label:
+        return label
+    for stored, shown in (("Championship seed ", "Cup seed "), ("Plate seed ", "Shield seed ")):
+        if label.startswith(stored):
+            return shown + label[len(stored) :]
+    if label.startswith("Winner match ") and m.round in _FEEDER_LABEL:
+        # Stored number counts through the whole bracket; show the place in its round
+        number = label.rsplit(" ", 1)[-1]
+        if number.isdigit():
+            place = (int(number) - 1) % (2 * _ROUND_SIZE[m.round]) + 1
+            return f"Winner of {_FEEDER_LABEL[m.round]} {place}"
+    return label
+
+
 def _match_out(
     db: Session,
     m: Match,
@@ -1136,9 +1170,12 @@ def _match_out(
     can_i_score = False
     needs_my_confirm = False
     score_submitted_by_me = False
-    if viewer and not getattr(m, "ratings_applied", False):
+    my_side: str | None = None
+    if viewer:
         on_team = _user_team_on_match(db, m, viewer.id)
         if on_team:
+            my_side = "A" if on_team == m.team_a_id else "B"
+        if on_team and not getattr(m, "ratings_applied", False):
             if m.status == MatchStatus.AWAITING_CONFIRM.value:
                 # Treat pending score as team-side so a doubles partner can edit/cancel
                 score_submitted_by_me = bool(
@@ -1168,8 +1205,8 @@ def _match_out(
         team_b_id=m.team_b_id,
         team_a_name=team_a.name if team_a else None,
         team_b_name=team_b.name if team_b else None,
-        team_a_placeholder=m.team_a_placeholder,
-        team_b_placeholder=m.team_b_placeholder,
+        team_a_placeholder=_readable_placeholder(m, m.team_a_placeholder),
+        team_b_placeholder=_readable_placeholder(m, m.team_b_placeholder),
         status=m.status,
         winner_id=m.winner_id,
         score=score,
@@ -1182,6 +1219,7 @@ def _match_out(
         can_i_score=can_i_score,
         needs_my_confirm=needs_my_confirm,
         score_submitted_by_me=score_submitted_by_me,
+        my_side=my_side,
     )
 
 
@@ -3798,17 +3836,8 @@ def generate(
     }
 
 
-@router.post("/tournaments/{tournament_id}/social-next-round")
-def generate_social_next_round(
-    tournament_id: UUID,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Append the next Mexicano round from current player standings."""
-    t = db.get(Tournament, tournament_id)
-    if not t:
-        raise HTTPException(404, "Tournament not found")
-    _assert_organiser(user, t, db)
+def _add_mexicano_round(db: Session, t: Tournament) -> dict:
+    """Append the next Mexicano round from current player standings (caller commits)."""
     if (t.format or "").upper() != "MEXICANO":
         raise HTTPException(400, "Next-round generation is only for Mexicano events")
 
@@ -3855,8 +3884,12 @@ def generate_social_next_round(
     if len(standings) < 4:
         raise HTTPException(400, "Need at least 4 players for the next round")
 
+    # Average points, so a player who sat out a round is not paired as if they lost it
+    ranked_rows = sorted(
+        standings, key=lambda r: -(r.points / r.played if r.played else 0)
+    )
     ranked_refs: list[TeamRef] = []
-    for row in standings:
+    for row in ranked_rows:
         team = db.get(Team, row.team_id)
         if not team or getattr(team, "is_pairing", False) or team.withdrawn:
             continue
@@ -3866,16 +3899,19 @@ def generate_social_next_round(
     if len(ranked_refs) < 4:
         raise HTTPException(400, "Need at least 4 active players for the next round")
 
-    last_starts = [m.scheduled_start for m in latest if m.scheduled_start]
-    if last_starts:
-        from datetime import timedelta as _td
+    from app.services.reminders import ireland_today
+    from app.services.schedule_adjust import match_start_utc, next_kickoff
 
-        # Place next round after the previous round's matches
-        start_dt = max(last_starts) + _td(minutes=int(t.match_duration_minutes or 15) + 5)
+    last_starts = [match_start_utc(m) for m in latest if m.scheduled_start]
+    if last_starts:
+        start_dt = max(last_starts) + timedelta(minutes=int(t.match_duration_minutes or 15))
     else:
         start_dt = datetime.combine(t.event_date, t.start_time, tzinfo=DUBLIN_TZ).astimezone(
             timezone.utc
         )
+    if t.event_date == ireland_today():
+        # Running late: never schedule the next round in the past
+        start_dt = max(start_dt, next_kickoff(t, datetime.now(timezone.utc)))
 
     lunch_mins = int(getattr(t, "lunch_break_minutes", None) or 0)
     lunch_start_t = getattr(t, "lunch_break_start", None)
@@ -3896,6 +3932,7 @@ def generate_social_next_round(
             lunch_break_start=lunch_start_dt,
             lunch_break_minutes=lunch_mins if lunch_start_dt else 0,
             sort_start=sort_start,
+            games_played={str(r.team_id): r.played for r in standings},
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -3930,13 +3967,69 @@ def generate_social_next_round(
         )
         created += 1
 
-    db.commit()
     return {
         "ok": True,
         "round": current + 1,
         "matches": created,
         "social_rounds": social_rounds,
     }
+
+
+@router.post("/tournaments/{tournament_id}/social-next-round")
+def generate_social_next_round(
+    tournament_id: UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Add the next Mexicano round by hand (it normally appears by itself)."""
+    t = db.get(Tournament, tournament_id)
+    if not t:
+        raise HTTPException(404, "Tournament not found")
+    _assert_organiser(user, t, db)
+    result = _add_mexicano_round(db, t)
+    db.commit()
+    return result
+
+
+def _after_match_finished(db: Session, t: Tournament, m: Match) -> None:
+    """
+    Move the event on once a result is final: fill the knockout after the last group
+    match, or add the next Mexicano round after the last match of a round.
+    """
+    if m.stage not in ("GROUP", "SOCIAL"):
+        return
+    # Two "last" results saved together must not both miss (or both add) the next stage
+    db.flush()
+    db.query(Tournament.id).filter(Tournament.id == t.id).with_for_update().one()
+    # Anything loaded before we held the lock may be out of date
+    db.expire_all()
+    if m.stage == "GROUP":
+        _seed_knockout_from_standings(db, t)
+        return
+    if (t.format or "").upper() != "MEXICANO":
+        return
+    social = db.query(Match).filter(Match.tournament_id == t.id, Match.stage == "SOCIAL").all()
+    done = (
+        MatchStatus.COMPLETED.value,
+        MatchStatus.WALKOVER.value,
+        MatchStatus.CANCELLED.value,
+    )
+    rounds = {x.round for x in social}
+    if len(rounds) < int(t.social_rounds or 8) and all(x.status in done for x in social):
+        try:
+            _add_mexicano_round(db, t)
+        except HTTPException:
+            # The result still counts; the organiser can add the round by hand
+            logging.getLogger(__name__).exception("Could not add Mexicano round for %s", t.id)
+
+
+def _require_social_points(m: Match, a: int, b: int) -> None:
+    """Americano / Mexicano rank on points, so a winner alone would score nothing."""
+    if m.stage == "SOCIAL" and a == b:
+        raise HTTPException(
+            400,
+            "Enter the points for both sides" if not a else "The score can’t be a tie",
+        )
 
 
 # ── Matches / Scores ──────────────────────────────────────────
@@ -3998,6 +4091,8 @@ def update_score(
     ):
         if not m.team_a_id or not m.team_b_id:
             raise HTTPException(400, "Both teams must be set before scoring this match")
+    if body.status == MatchStatus.COMPLETED:
+        _require_social_points(m, body.set1_a, body.set1_b)
 
     if not m.score:
         m.score = MatchScore(match_id=m.id)
@@ -4086,9 +4181,8 @@ def update_score(
             if t.status != TournamentStatus.LIVE.value:
                 t.status = TournamentStatus.LIVE.value
 
-    # When group stage finishes, seed knockout placeholders → real teams
-    if t and m.stage == "GROUP" and body.status in (MatchStatus.COMPLETED, MatchStatus.WALKOVER):
-        _seed_knockout_from_standings(db, t)
+    if body.status in (MatchStatus.COMPLETED, MatchStatus.WALKOVER):
+        _after_match_finished(db, t, m)
 
     db.commit()
     db.refresh(m)
@@ -4144,6 +4238,7 @@ def player_submit_score(
             raise HTTPException(400, "Winner must match the set scores")
     else:
         # SIMPLE: winner is required; optional set1 points (e.g. 21–15)
+        _require_social_points(m, body.set1_a, body.set1_b)
         winner_id = body.winner_id
         if not winner_id:
             if body.set1_a != body.set1_b and (body.set1_a or body.set1_b):
@@ -4155,6 +4250,8 @@ def player_submit_score(
         if body.set1_a or body.set1_b:
             if body.set1_a == body.set1_b:
                 raise HTTPException(400, "Score can’t be tied — clear it or pick a winner only")
+            if (winner_id == m.team_a_id) != (body.set1_a > body.set1_b):
+                raise HTTPException(400, "The winner needs the higher score")
 
     if not m.score:
         m.score = MatchScore(match_id=m.id)
@@ -4236,8 +4333,7 @@ def player_confirm_score(
     if t.status not in (TournamentStatus.COMPLETED.value, TournamentStatus.CANCELLED.value):
         if t.status != TournamentStatus.LIVE.value:
             t.status = TournamentStatus.LIVE.value
-    if m.stage == "GROUP":
-        _seed_knockout_from_standings(db, t)
+    _after_match_finished(db, t, m)
 
     db.commit()
     db.refresh(m)
@@ -4519,6 +4615,31 @@ def shift_tournament_schedule(
         stages=stages,
     )
     return ScheduleShiftOut(ok=True, dry_run=False, **result)
+
+
+@router.post(
+    "/tournaments/{tournament_id}/schedule/repack",
+    response_model=ScheduleRepackOut,
+)
+def repack_tournament_schedule(
+    tournament_id: UUID,
+    dry_run: bool = Query(False),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Re-plan all unplayed matches so every court is used, starting from now."""
+    from app.services.reminders import ireland_today
+    from app.services.schedule_adjust import repack_remaining
+
+    t = db.get(Tournament, tournament_id)
+    if not t:
+        raise HTTPException(404, "Tournament not found")
+    _assert_organiser(user, t, db)
+    if t.status in (TournamentStatus.COMPLETED.value, TournamentStatus.CANCELLED.value):
+        raise HTTPException(400, "This tournament is finished")
+    if t.event_date < ireland_today():
+        raise HTTPException(400, "The event date has passed. Change the date first.")
+    return ScheduleRepackOut(**repack_remaining(db, t, dry_run=dry_run))
 
 
 # ── Standings ─────────────────────────────────────────────────

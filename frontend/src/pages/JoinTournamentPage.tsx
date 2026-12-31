@@ -105,6 +105,7 @@ function ConfirmView({ data }: { data: RegistrationConfirm }) {
     staleTime: 60_000,
   })
   const entryFeeCents = data.tournament?.entry_fee_cents ?? data.amount_cents
+  const freeEntry = entryFeeCents <= 0
   const serviceFeeCents = publicConfig?.service_fee_cents ?? 0
   const onlineTotalLabel = formatOnlineTotal(entryFeeCents, serviceFeeCents, data.currency)
   const paidOnlineWithFee =
@@ -137,20 +138,22 @@ function ConfirmView({ data }: { data: RegistrationConfirm }) {
             <p className="tour-entry-tour-name">{data.tournament?.name}</p>
             <ul className="tour-entry-facts">
               <li>
-                {payOnArrival
+                {freeEntry
+                  ? 'Free entry'
+                  : payOnArrival
                   ? `${formatMoney(entryFeeCents, data.currency)} · ${paymentLabel(data.status, data.payment_via)}`
                   : paidOnlineWithFee
                     ? `${formatMoney(data.amount_cents, data.currency)} paid · includes service fee`
                     : `${formatMoney(data.amount_cents, data.currency)} · ${paymentLabel(data.status, data.payment_via)}`}
               </li>
-              {payOnArrival ? (
+              {payOnArrival && !freeEntry ? (
                 <li>
                   Spot reserved - bring {formatMoney(entryFeeCents, data.currency)} to the admin
                   {!singles ? ' for both players' : ''}
                 </li>
               ) : (
                 <li>
-                  {singles
+                  {singles || freeEntry
                     ? 'Your spot is locked in'
                     : 'Team spot locked in - you paid for both players'}
                 </li>
@@ -158,8 +161,12 @@ function ConfirmView({ data }: { data: RegistrationConfirm }) {
               {!singles ? (
                 <li>
                   {isCaptain
-                    ? 'Your partner was invited - they don’t pay separately'
-                    : 'Your teammate registered the pair - you don’t need to pay'}
+                    ? freeEntry
+                      ? 'Your partner was invited too'
+                      : 'Your partner was invited - they don’t pay separately'
+                    : freeEntry
+                      ? 'Your teammate registered the pair'
+                      : 'Your teammate registered the pair - you don’t need to pay'}
                 </li>
               ) : null}
               {reminderNote ? <li>{reminderNote}</li> : null}
@@ -1232,6 +1239,7 @@ export default function JoinTournamentPage() {
     )
   }
   const teamFee = formatMoney(tournament.entry_fee_cents, tournament.currency)
+  const isFree = tournament.entry_fee_cents <= 0
   const serviceFeeCents = publicConfig?.service_fee_cents ?? 0
   const onlineTotal = formatOnlineTotal(
     tournament.entry_fee_cents,
@@ -1512,7 +1520,7 @@ export default function JoinTournamentPage() {
         )}
         <p className="page-sub">
           {tournamentFormatSummary(tournament.play_format, tournament.format)} · {perPlayer}
-          {!singles ? ` · team ${teamFee}` : ''}
+          {!singles && !isFree ? ` · team ${teamFee}` : ''}
         </p>
         <SponsorStrip sponsors={sponsors} placement="hero" compact />
 
@@ -1526,14 +1534,14 @@ export default function JoinTournamentPage() {
           </p>
         )}
 
-          {!singles && !needsPartner && (
+          {!singles && !needsPartner && !isFree && (
             <JoinDoublesHowItWorks
               teamFee={teamFee}
               payOnArrival={tournament.pay_on_arrival}
               partnerFirstName={partnerFirstName}
             />
           )}
-          {singles && tournament.pay_on_arrival && (
+          {singles && tournament.pay_on_arrival && !isFree && (
             <p className="muted-note join-pay-note">
               Entry is <strong>{teamFee}</strong> - confirm now and pay at the venue, or pay online
               below.
@@ -1579,8 +1587,8 @@ export default function JoinTournamentPage() {
                 Your partner
               </label>
               <p className="form-hint join-partner-hint">
-                Add your partner now, or enter alone and add them later. You’ll pay for the team -
-                they get an invite and don’t pay.
+                Add your partner now, or enter alone and add them later.
+                {isFree ? '' : ' You’ll pay for the team - they get an invite and don’t pay.'}
               </p>
               <div className="partner-mode-row" role="tablist" aria-label="How to add partner">
                 <button
@@ -1847,7 +1855,7 @@ export default function JoinTournamentPage() {
                   </div>
                   <p className="muted-note">
                     We invite them by email. If they’re new, they create an account with that
-                    address. They won’t be charged - you pay for both.
+                    address.{isFree ? '' : ' They won’t be charged - you pay for both.'}
                   </p>
                 </>
               ) : null}
@@ -2029,7 +2037,7 @@ export default function JoinTournamentPage() {
               {error}
             </p>
           )}
-          {tournament.pay_on_arrival ? (
+          {isFree ? null : tournament.pay_on_arrival ? (
             <p className="muted-note">
               Default: reserve your spot now and pay {teamFee} at the venue
               {!singles ? ' for both players' : ''}.
@@ -2052,6 +2060,10 @@ export default function JoinTournamentPage() {
                 : 'Processing…'
               : needsPartner
                 ? 'Save partner'
+                : isFree
+                  ? singles
+                    ? 'Confirm entry'
+                    : 'Confirm team'
                 : tournament.pay_on_arrival
                   ? resumingPending
                     ? 'Confirm entry · pay at venue'

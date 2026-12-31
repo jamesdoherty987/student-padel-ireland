@@ -14,6 +14,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol, Sequence
 
+from app.services.court_packer import (
+    PackJob,
+    pack_bracket,
+    pack_round_robin,
+    pair_social_rounds,
+    slot_starts,
+)
+
 SEEDING_MODES = (
     "alphabetical",
     "random",
@@ -129,6 +137,28 @@ def _balanced_group_sizes(n: int, preferred_size: int) -> list[int]:
     return sizes
 
 
+def fit_cup_and_shield(
+    team_count: int, championship_size: int, plate_size: int
+) -> tuple[int, int, int]:
+    """
+    Fit Cup + Shield to the teams that actually entered.
+
+    Returns (cup size, shield size, shield byes). The Cup is always full. If the field
+    is short, the Shield takes everyone left over and its top seeds get a first-round
+    bye. The Cup is only halved when it would leave fewer than two teams for a Shield.
+    """
+    if team_count < 4:
+        raise ValueError("Cup + Shield needs at least 4 teams")
+    cup = _next_power_of_two(max(2, championship_size))
+    shield = _next_power_of_two(max(2, plate_size))
+    while team_count - cup < 2:
+        cup //= 2
+    left = team_count - cup
+    if left < shield:
+        shield = _next_power_of_two(left)
+    return cup, shield, max(0, shield - left)
+
+
 def preview_draw(
     *,
     team_count: int,
@@ -179,7 +209,7 @@ def preview_draw(
         bracket_size = _next_power_of_two(team_count)
         bye_slots = bracket_size - team_count
         rounds = _knockout_round_names(bracket_size)
-        knockout_matches = bracket_size - 1
+        knockout_matches = bracket_size - 1 - bye_slots
         return {
             "ok": True,
             "format": fmt,
@@ -288,24 +318,23 @@ def preview_draw(
         }
 
     if enable_plate and fmt == "GROUP_KNOCKOUT":
-        champ = _next_power_of_two(max(2, championship_size))
-        plate = _next_power_of_two(max(2, plate_size))
-        needed = champ + plate
-        if needed > team_count:
+        try:
+            champ, plate, plate_byes = fit_cup_and_shield(
+                team_count, championship_size, plate_size
+            )
+        except ValueError as e:
             return {
                 "ok": False,
-                "error": (
-                    f"Championship ({champ}) + Plate ({plate}) need {needed} teams, "
-                    f"but only {team_count} are entered"
-                ),
+                "error": str(e),
                 "team_count": team_count,
                 "format": fmt,
                 "enable_plate": True,
             }
+        needed = champ + plate - plate_byes
         champ_rounds = _knockout_round_names(champ)
         plate_rounds = _knockout_round_names(plate)
         knockout_matches = champ - 1
-        plate_matches = plate - 1
+        plate_matches = plate - 1 - plate_byes
         return {
             "ok": True,
             "format": fmt,
@@ -318,7 +347,7 @@ def preview_draw(
             "requested_advance": 0,
             "advancing": needed,
             "bracket_size": champ,
-            "bye_slots": 0,
+            "bye_slots": plate_byes,
             "knockout_rounds": champ_rounds,
             "knockout_matches": knockout_matches,
             "plate_rounds": plate_rounds,
@@ -328,8 +357,7 @@ def preview_draw(
             "plate_size": plate,
             "total_matches": group_matches + knockout_matches + plate_matches,
             "note": (
-                f"{champ} teams → Championship knockout · "
-                f"{plate} teams → Plate knockout"
+                f"{champ} teams → Cup · {plate - plate_byes} teams → Shield"
             ),
         }
 
@@ -364,7 +392,7 @@ def preview_draw(
     bracket_size = _next_power_of_two(advancing)
     bye_slots = bracket_size - advancing
     rounds = _knockout_round_names(bracket_size)
-    knockout_matches = bracket_size - 1  # full single-elim tree
+    knockout_matches = bracket_size - 1 - bye_slots  # byes are never played
     return {
         "ok": True,
         "format": fmt,
@@ -433,12 +461,19 @@ def _build_seeded_bracket(
     bracket_size: int,
     placeholder_prefix: str,
     sort_start: int,
+    entrants: int | None = None,
 ) -> tuple[list[GeneratedMatch], list[str]]:
     """
     Build a full single-elim tree. First-round placeholders are
     ``{prefix} 1`` … ``{prefix} N`` placed in standard seed order.
     ``feeds_into_index`` is relative to the returned list.
+    Seeds beyond ``entrants`` become byes.
     """
+    entrants = bracket_size if entrants is None else entrants
+
+    def slot_label(seed: int) -> str:
+        return f"{placeholder_prefix} {seed}" if seed <= entrants else "BYE"
+
     if not _is_power_of_two(bracket_size):
         raise ValueError(f"{stage} bracket size must be a power of 2, got {bracket_size}")
     round_names = _knockout_round_names(bracket_size)
@@ -457,8 +492,8 @@ def _build_seeded_bracket(
                 group_name=None,
                 team_a_id=None,
                 team_b_id=None,
-                team_a_placeholder=f"{placeholder_prefix} {sa}",
-                team_b_placeholder=f"{placeholder_prefix} {sb}",
+                team_a_placeholder=slot_label(sa),
+                team_b_placeholder=slot_label(sb),
                 court_number=None,
                 scheduled_start=None,
                 sort_order=sort,
@@ -885,147 +920,95 @@ def _knockout_first_round_placeholders(
 
 def _prefer_early_score(match: GeneratedMatch, prefer_ids: set[str]) -> int:
     """Higher = schedule sooner. Prefer matches with more requested early teams."""
-    if not prefer_ids:
-        return 0
-    score = 0
-    if match.team_a_id and match.team_a_id in prefer_ids:
-        score += 1
-    if match.team_b_id and match.team_b_id in prefer_ids:
-        score += 1
-    return score
+    return sum(tid in prefer_ids for tid in (match.team_a_id, match.team_b_id) if tid)
 
 
-def _prioritize_early_matches(
-    matches: list[GeneratedMatch],
-    prefer_early_team_ids: Sequence[str] | None,
-) -> list[GeneratedMatch]:
-    """
-    Stable-reorder group fixtures so preferred teams play earlier.
-
-    Does not change who plays whom or group composition — only schedule order
-    before court packing. Knockout placeholders are unaffected (callers pass
-    group matches only).
-    """
-    if not matches or not prefer_early_team_ids:
-        return matches
-    prefer = {tid for tid in prefer_early_team_ids if tid}
-    if not prefer:
-        return matches
-    # Stable: keep relative order within the same priority band.
-    ranked = sorted(
-        enumerate(matches),
-        key=lambda item: (-_prefer_early_score(item[1], prefer), item[0]),
-    )
-    ordered = [m for _, m in ranked]
-    for i, m in enumerate(ordered):
-        m.sort_order = i
-    return ordered
-
-
-def _lunch_end(lunch_start: datetime | None, lunch_minutes: int) -> datetime | None:
-    if not lunch_start or lunch_minutes <= 0:
-        return None
-    return lunch_start + timedelta(minutes=lunch_minutes)
-
-
-def _avoid_lunch_window(
+def _place(
+    matches: Sequence[GeneratedMatch],
+    placements,
+    config: GeneratorConfig,
     start: datetime,
-    slot: timedelta,
-    lunch_start: datetime | None,
-    lunch_minutes: int,
 ) -> datetime:
-    """If [start, start+slot) overlaps lunch, push kickoff to lunch end."""
-    lunch_end = _lunch_end(lunch_start, lunch_minutes)
-    if not lunch_start or not lunch_end:
-        return start
-    end = start + slot
-    if end > lunch_start and start < lunch_end:
-        return lunch_end
-    return start
-
-
-def _schedule_on_courts(
-    matches: list[GeneratedMatch],
-    courts: int,
-    start: datetime,
-    duration_minutes: int,
-    buffer_minutes: int = 0,
-    lunch_break_start: datetime | None = None,
-    lunch_break_minutes: int = 0,
-) -> None:
-    """Assign courts + times; avoid double-booking the same team when IDs are known."""
-    if courts < 1:
-        raise ValueError("courts must be >= 1")
-    slot = timedelta(minutes=duration_minutes + buffer_minutes)
-    court_free_at = [start for _ in range(courts)]
-    team_free_at: dict[str, datetime] = {}
-
-    for m in matches:
-        earliest = start
-        for tid in (m.team_a_id, m.team_b_id):
-            if tid:
-                earliest = max(earliest, team_free_at.get(tid, start))
-
-        best_court = 0
-        best_time = max(court_free_at[0], earliest)
-        for i in range(1, courts):
-            candidate = max(court_free_at[i], earliest)
-            if candidate < best_time:
-                best_time = candidate
-                best_court = i
-
-        best_time = _avoid_lunch_window(
-            best_time, slot, lunch_break_start, lunch_break_minutes
-        )
-
-        m.court_number = best_court + 1
-        m.scheduled_start = best_time
-        court_free_at[best_court] = best_time + slot
-        for tid in (m.team_a_id, m.team_b_id):
-            if tid:
-                team_free_at[tid] = best_time + slot
-
-
-def _schedule_knockout_rounds(
-    matches: list[GeneratedMatch],
-    courts: int,
-    start: datetime,
-    duration_minutes: int,
-    buffer_minutes: int = 0,
-    lunch_break_start: datetime | None = None,
-    lunch_break_minutes: int = 0,
-) -> None:
-    """Schedule KO round-by-round so later rounds cannot start before earlier ones finish."""
+    """Write courts + kick-offs onto matches. Returns when the last one finishes."""
     if not matches:
-        return
-    rounds: list[list[GeneratedMatch]] = []
-    current: str | None = None
-    bucket: list[GeneratedMatch] = []
-    for m in matches:
-        if m.round != current:
-            if bucket:
-                rounds.append(bucket)
-            bucket = [m]
-            current = m.round
-        else:
-            bucket.append(m)
-    if bucket:
-        rounds.append(bucket)
+        return start
+    slot = timedelta(minutes=config.match_duration_minutes + config.court_buffer_minutes)
+    clock = slot_starts(start, slot, config.lunch_break_start, config.lunch_break_minutes)
+    times = [next(clock) for _ in range(max(p.slot for p in placements) + 1)]
+    for m, p in zip(matches, placements):
+        m.court_number = p.court
+        m.scheduled_start = times[p.slot]
+    return times[-1] + slot
 
-    cursor = start
-    slot = timedelta(minutes=duration_minutes + buffer_minutes)
-    for round_matches in rounds:
-        _schedule_on_courts(
-            round_matches,
-            courts,
-            cursor,
-            duration_minutes,
-            buffer_minutes,
-            lunch_break_start=lunch_break_start,
-            lunch_break_minutes=lunch_break_minutes,
+
+def _schedule_group_matches(
+    matches: list[GeneratedMatch], config: GeneratorConfig, start: datetime
+) -> datetime:
+    prefer = {tid for tid in config.prefer_early_team_ids if tid}
+    jobs = [
+        PackJob(
+            teams=(m.team_a_id, m.team_b_id),
+            cluster=m.group_name or "",
+            prefer=_prefer_early_score(m, prefer),
         )
-        ends = [(m.scheduled_start or cursor) + slot for m in round_matches]
-        cursor = max(ends) if ends else cursor + slot
+        for m in matches
+    ]
+    end = _place(matches, pack_round_robin(jobs, config.courts), config, start)
+    # List fixtures in the order they are played
+    sort_start = min((m.sort_order for m in matches), default=0)
+    matches.sort(key=lambda m: (m.scheduled_start, m.court_number))
+    for i, m in enumerate(matches, start=sort_start):
+        m.sort_order = i
+    return end
+
+
+def _is_bye_match(m: GeneratedMatch) -> bool:
+    """One side is an empty BYE slot, so the match is never played."""
+    return (not m.team_a_id and (m.team_a_placeholder or "").upper() == "BYE") or (
+        not m.team_b_id and (m.team_b_placeholder or "").upper() == "BYE"
+    )
+
+
+def _schedule_brackets(
+    brackets: Sequence[list[GeneratedMatch]], config: GeneratorConfig, start: datetime
+) -> datetime:
+    """
+    Schedule one or more knockout trees in the same court pool, so Cup and Shield run
+    side by side. ``feeds_into_index`` is relative to each tree. Byes take no court.
+    """
+    playable: list[GeneratedMatch] = []
+    jobs: list[PackJob] = []
+    for n, tree in enumerate(brackets):
+        feeders: dict[int, list[int]] = defaultdict(list)
+        for i, m in enumerate(tree):
+            if m.feeds_into_index is not None:
+                feeders[m.feeds_into_index].append(i)
+        job_index: dict[int, int] = {}
+        for i, m in enumerate(tree):  # trees are listed first round → final
+            if _is_bye_match(m):
+                m.court_number = None
+                m.scheduled_start = None
+                continue
+            job_index[i] = len(jobs)
+            playable.append(m)
+            jobs.append(
+                PackJob(
+                    cluster=str(n),
+                    deps=tuple(job_index[f] for f in feeders[i] if f in job_index),
+                )
+            )
+    return _place(playable, pack_bracket(jobs, config.courts), config, start)
+
+
+def _schedule_social_round(
+    matches: list[GeneratedMatch], config: GeneratorConfig, start: datetime
+) -> datetime:
+    """Every match in a social round has different players, so they share one slot."""
+    jobs = [
+        PackJob(teams=(*(m.side_a_entry_ids or ()), *(m.side_b_entry_ids or ())))
+        for m in matches
+    ]
+    return _place(matches, pack_bracket(jobs, config.courts), config, start)
 
 
 class GroupKnockoutGenerator:
@@ -1125,24 +1108,8 @@ class GroupKnockoutGenerator:
                 )
                 sort += 1
 
-        group_matches = _prioritize_early_matches(
-            group_matches, config.prefer_early_team_ids
-        )
-        _schedule_on_courts(
-            group_matches,
-            config.courts,
-            config.start_time,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
-        )
+        last_group_end = _schedule_group_matches(group_matches, config, config.start_time)
         result.matches.extend(group_matches)
-
-        last_group_end = config.start_time
-        if group_matches:
-            last = max((m.scheduled_start or config.start_time) for m in group_matches)
-            last_group_end = last + timedelta(minutes=config.match_duration_minutes + 10)
 
         # Groups only — no knockout
         if groups_only:
@@ -1150,21 +1117,15 @@ class GroupKnockoutGenerator:
 
         # Championship + Plate dual brackets
         if config.enable_plate:
-            champ = config.championship_size
-            plate = config.plate_size
-            if not _is_power_of_two(champ) or not _is_power_of_two(plate):
-                raise ValueError("Championship and Plate sizes must be powers of 2")
-            if champ + plate > n:
-                raise ValueError(
-                    f"Championship ({champ}) + Plate ({plate}) need {champ + plate} teams, "
-                    f"but only {n} are entered"
-                )
+            champ, plate, plate_byes = fit_cup_and_shield(
+                n, config.championship_size, config.plate_size
+            )
             result.enable_plate = True
             result.championship_size = champ
             result.plate_size = plate
-            result.bye_slots = 0
+            result.bye_slots = plate_byes
             # Advance enough per group so standings can fill both brackets later
-            needed = champ + plate
+            needed = champ + plate - plate_byes
             result.advance_per_group = max(
                 effective_advance,
                 min(config.group_size, math.ceil(needed / max(1, group_count))),
@@ -1182,19 +1143,12 @@ class GroupKnockoutGenerator:
                 bracket_size=plate,
                 placeholder_prefix="Plate seed",
                 sort_start=sort,
+                entrants=plate - plate_byes,
             )
             result.knockout_rounds = champ_rounds
             result.plate_rounds = plate_rounds
 
-            _schedule_knockout_rounds(
-                champ_matches + plate_matches,
-                config.courts,
-                last_group_end,
-                config.match_duration_minutes,
-                config.court_buffer_minutes,
-                lunch_break_start=config.lunch_break_start,
-                lunch_break_minutes=config.lunch_break_minutes,
-            )
+            _schedule_brackets([champ_matches, plate_matches], config, last_group_end)
             result.matches.extend(champ_matches)
             result.matches.extend(plate_matches)
             return result
@@ -1268,15 +1222,7 @@ class GroupKnockoutGenerator:
             prev_round_start = this_start
             prev_round_count = this_count
 
-        _schedule_knockout_rounds(
-            ko_matches,
-            config.courts,
-            last_group_end,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
-        )
+        _schedule_brackets([ko_matches], config, last_group_end)
         result.matches.extend(ko_matches)
         return result
 
@@ -1314,16 +1260,7 @@ class RoundRobinGenerator:
                     sort_order=i,
                 )
             )
-        matches = _prioritize_early_matches(matches, config.prefer_early_team_ids)
-        _schedule_on_courts(
-            matches,
-            config.courts,
-            config.start_time,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
-        )
+        _schedule_group_matches(matches, config, config.start_time)
         result.matches = matches
         return result
 
@@ -1417,65 +1354,37 @@ class StraightKnockoutGenerator:
             prev_round_start = this_start
             prev_round_count = this_count
 
-        # Schedule only matches that need to be played (skip pure BYE shells in timing)
-        playable = [
-            m
-            for m in ko_matches
-            if not (
-                ((m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id)
-                or ((m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id)
-            )
-            or (m.team_a_id and m.team_b_id)
-        ]
-        # Still schedule first-round byes' feeders after real first-round games
-        _schedule_knockout_rounds(
-            ko_matches,
-            config.courts,
-            config.start_time,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
-        )
-        # Clear schedule on pure bye first-round matches (auto-advanced at persist)
-        for m in ko_matches:
-            a_bye = (m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id
-            b_bye = (m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id
-            if (a_bye or b_bye) and m.round == round_names[0]:
-                m.scheduled_start = None
-                m.court_number = None
-        _ = playable  # reserved for future tighter scheduling
+        _schedule_brackets([ko_matches], config, config.start_time)
         result.matches = ko_matches
         return result
 
 
-def _social_pair_courts(
-    players: list[TeamRef],
+def _mexicano_courts(
+    ranked: Sequence[TeamRef],
     *,
     courts: int,
-    pair_mode: str,
+    games_played: dict[str, int] | None = None,
+    round_index: int = 1,
 ) -> list[tuple[tuple[TeamRef, TeamRef], tuple[TeamRef, TeamRef]]]:
-    """Split players into court matches of 4. pair_mode: 'adjacent' | 'mexicano'."""
-    max_playing = min(len(players), max(1, courts) * 4)
-    max_playing = (max_playing // 4) * 4
-    active = players[:max_playing]
-    out: list[tuple[tuple[TeamRef, TeamRef], tuple[TeamRef, TeamRef]]] = []
-    for i in range(0, len(active), 4):
-        g = active[i : i + 4]
-        if len(g) < 4:
-            break
-        if pair_mode == "mexicano":
-            # Ranked 1..4 in this court: 1+4 vs 2+3
-            a_pair = (g[0], g[3])
-            b_pair = (g[1], g[2])
-        elif pair_mode == "cross":
-            a_pair = (g[0], g[2])
-            b_pair = (g[1], g[3])
-        else:
-            a_pair = (g[0], g[1])
-            b_pair = (g[2], g[3])
-        out.append((a_pair, b_pair))
-    return out
+    """
+    Split ranked players (best first) into courts of four: 1st + 4th vs 2nd + 3rd.
+
+    When there are more players than spots, whoever has played least goes on, so
+    the same people never sit out twice in a row while others keep playing.
+    """
+    spots = min(len(ranked) // 4, max(1, courts)) * 4
+    played = games_played or {}
+    n = len(ranked)
+    # Shift who sits out among equals so it is not always the bottom of the table
+    shift = (round_index - 1) * spots
+    chosen = sorted(
+        range(n), key=lambda i: (played.get(ranked[i].id, 0), (i - shift) % n)
+    )[:spots]
+    active = [ranked[i] for i in sorted(chosen)]
+    return [
+        ((g[0], g[3]), (g[1], g[2]))
+        for g in (active[i : i + 4] for i in range(0, len(active), 4))
+    ]
 
 
 def _append_social_round(
@@ -1522,9 +1431,7 @@ class AmericanoGenerator:
         if config.courts < 1:
             raise ValueError("Need at least 1 court")
         rounds = max(1, int(config.social_rounds or 8))
-        rng = random.Random(config.random_seed if config.random_seed is not None else 42)
-        order = teams[:]
-        rng.shuffle(order)
+        by_id = {t.id: t for t in teams}
 
         result = GeneratedTournament(
             group_sizes=[],
@@ -1532,30 +1439,20 @@ class AmericanoGenerator:
             advance_adjusted=False,
             bye_slots=0,
         )
-        sort = 0
-        for r in range(rounds):
-            # Rotate the queue so sitting-out players (when n % 4 != 0) change
-            rotated = order[r % n :] + order[: r % n]
-            pair_mode = "adjacent" if r % 2 == 0 else "cross"
-            pairings = _social_pair_courts(rotated, courts=config.courts, pair_mode=pair_mode)
-            if not pairings:
-                raise ValueError("Not enough players/courts to form an Americano round")
-            sort = _append_social_round(
-                result=result,
-                round_index=r + 1,
-                pairings=pairings,
-                sort_start=sort,
-            )
-
-        _schedule_knockout_rounds(
-            result.matches,
-            config.courts,
-            config.start_time,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
+        plan = pair_social_rounds(
+            list(by_id), courts=config.courts, rounds=rounds, seed=config.random_seed
         )
+        clock = config.start_time
+        sort = 0
+        for r, courts in enumerate(plan, start=1):
+            pairings = [
+                ((by_id[a1], by_id[a2]), (by_id[b1], by_id[b2]))
+                for (a1, a2), (b1, b2) in courts
+            ]
+            sort = _append_social_round(
+                result=result, round_index=r, pairings=pairings, sort_start=sort
+            )
+            clock = _schedule_social_round(result.matches[-len(pairings) :], config, clock)
         return result
 
 
@@ -1584,24 +1481,14 @@ class MexicanoGenerator:
             advance_adjusted=False,
             bye_slots=0,
         )
-        pairings = _social_pair_courts(ordered, courts=config.courts, pair_mode="mexicano")
-        if not pairings:
-            raise ValueError("Not enough players/courts to form a Mexicano round")
+        pairings = _mexicano_courts(ordered, courts=config.courts)
         _append_social_round(
             result=result,
             round_index=1,
             pairings=pairings,
             sort_start=0,
         )
-        _schedule_on_courts(
-            result.matches,
-            config.courts,
-            config.start_time,
-            config.match_duration_minutes,
-            config.court_buffer_minutes,
-            lunch_break_start=config.lunch_break_start,
-            lunch_break_minutes=config.lunch_break_minutes,
-        )
+        _schedule_social_round(result.matches, config, config.start_time)
         return result
 
 
@@ -1616,6 +1503,7 @@ def build_mexicano_next_round(
     lunch_break_start: datetime | None = None,
     lunch_break_minutes: int = 0,
     sort_start: int = 0,
+    games_played: dict[str, int] | None = None,
 ) -> GeneratedTournament:
     """Build a single Mexicano round from current ranking (best → worst)."""
     if len(ranked_teams) < 4:
@@ -1623,24 +1511,25 @@ def build_mexicano_next_round(
     if round_index < 2:
         raise ValueError("Next Mexicano round must be 2+")
     result = GeneratedTournament(group_sizes=[], advance_per_group=0)
-    pairings = _social_pair_courts(ranked_teams, courts=courts, pair_mode="mexicano")
-    if not pairings:
-        raise ValueError("Not enough players/courts for the next Mexicano round")
+    pairings = _mexicano_courts(
+        ranked_teams, courts=courts, games_played=games_played, round_index=round_index
+    )
     _append_social_round(
         result=result,
         round_index=round_index,
         pairings=pairings,
         sort_start=sort_start,
     )
-    _schedule_on_courts(
-        result.matches,
-        courts,
-        start_time,
-        match_duration_minutes,
-        court_buffer_minutes,
+    config = GeneratorConfig(
+        teams=ranked_teams,
+        courts=courts,
+        match_duration_minutes=match_duration_minutes,
+        start_time=start_time,
+        court_buffer_minutes=court_buffer_minutes,
         lunch_break_start=lunch_break_start,
         lunch_break_minutes=lunch_break_minutes,
     )
+    _schedule_social_round(result.matches, config, start_time)
     return result
 
 
@@ -1710,7 +1599,7 @@ def validate_generated(
                 raise ValueError(f"Social match must have 4 distinct players: {m.round}")
             if not side_ids <= expected_team_ids:
                 raise ValueError(f"Social match references unknown entry: {m.round}")
-        if m.stage == "KNOCKOUT":
+        if m.stage in ("KNOCKOUT", "PLATE"):
             a_bye = (m.team_a_placeholder or "").upper() == "BYE" and not m.team_a_id
             b_bye = (m.team_b_placeholder or "").upper() == "BYE" and not m.team_b_id
             if a_bye and b_bye:

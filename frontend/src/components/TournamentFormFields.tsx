@@ -251,8 +251,8 @@ export default function TournamentFormFields({
               <p className="form-hint">
                 {form.format === 'MEXICANO'
                   ? formatLocked
-                    ? 'Raise this to allow more rounds from Manage after the current round finishes.'
-                    : 'Round 1 is generated with the draw. Add later rounds from Manage as scores come in.'
+                    ? 'Raise this to play more rounds. The next one appears when the current round is scored.'
+                    : 'Round 1 is drawn first. Each next round appears by itself once every score is in.'
                   : 'All rounds are scheduled when you generate the draw.'}
               </p>
             </div>

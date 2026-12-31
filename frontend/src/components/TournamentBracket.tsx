@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Match } from '../services/api'
 import {
+  courtLabel,
   formatMatchScore,
   formatTime,
   knockoutRoundBare,
@@ -30,6 +31,8 @@ function sideScore(m: Match, side: 'a' | 'b') {
     [m.score.set2_a, m.score.set2_b],
     [m.score.set3_a, m.score.set3_b],
   ]
+  // One score (e.g. 21-15): show the points, not "1 set to 0"
+  if (!sets.slice(1).some(([a, b]) => a || b)) return sets[0][side === 'a' ? 0 : 1]
   let won = 0
   for (const [a, b] of sets) {
     if (!(a || b)) continue
@@ -132,7 +135,12 @@ function MatchCard({
   if (match.status === 'LIVE') statusNote = 'Live'
   else if (match.status === 'CALLED') statusNote = 'Ready'
   else if (match.status === 'AWAITING_CONFIRM') statusNote = 'Confirming'
-  else if (!done && match.scheduled_start) statusNote = formatTime(match.scheduled_start)
+  else if (!done && match.scheduled_start) {
+    statusNote = formatTime(match.scheduled_start)
+    if (match.court_number != null) {
+      statusNote += ` · ${courtLabel(match.court_name, match.court_number)}`
+    }
+  }
 
   const className = [
     'tb-match',

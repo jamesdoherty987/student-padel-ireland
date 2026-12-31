@@ -544,6 +544,9 @@ class MatchOut(BaseModel):
     can_i_score: bool = False
     needs_my_confirm: bool = False
     score_submitted_by_me: bool = False
+    # The viewer's side ("A" / "B"). Needed for social formats, where the pair on
+    # court is not the viewer's own entry.
+    my_side: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -586,6 +589,16 @@ class ScheduleShiftOut(BaseModel):
     stages: Optional[list[str]] = None
     dry_run: bool = False
     samples: list[dict] = Field(default_factory=list)
+
+
+class ScheduleRepackOut(BaseModel):
+    updated: int
+    # Matches whose time has passed with no score entered
+    overdue: int = 0
+    on_court: int = 0
+    finish_before: Optional[datetime] = None
+    finish_after: Optional[datetime] = None
+    dry_run: bool = False
 
 
 class AnnouncementCreate(BaseModel):

@@ -165,3 +165,90 @@ export function presetIdFromForm(format: string, enablePlate: boolean): FormatPr
 export function getFormatPreset(id: FormatPresetId): FormatPreset {
   return FORMAT_PRESETS.find((p) => p.id === id) || FORMAT_PRESETS[0]
 }
+
+/** Ready-made events: one tap fills in the format, field size, courts and match length. */
+export type ReadyMadeEvent = {
+  id: string
+  label: string
+  line: string
+  icon: string
+  preset: FormatPresetId
+  courts: number
+  overrides: NonNullable<FormatPreset['defaults']>
+}
+
+export const READY_MADE_EVENTS: ReadyMadeEvent[] = [
+  {
+    id: 'mexicano-night',
+    label: 'Mexicano night',
+    line: '16 players · 4 courts · 2 hours',
+    icon: 'fa-ranking-star',
+    preset: 'mexicano',
+    courts: 4,
+    overrides: { max_teams: 16, social_rounds: 8, match_duration_minutes: 15 },
+  },
+  {
+    id: 'americano-night',
+    label: 'Americano night',
+    line: '16 players · 4 courts · 2 hours',
+    icon: 'fa-shuffle',
+    preset: 'americano',
+    courts: 4,
+    overrides: { max_teams: 16, social_rounds: 8, match_duration_minutes: 15 },
+  },
+  {
+    id: 'small-mexicano',
+    label: 'Small Mexicano',
+    line: '8 players · 2 courts · 1½ hours',
+    icon: 'fa-user-group',
+    preset: 'mexicano',
+    courts: 2,
+    overrides: { max_teams: 8, social_rounds: 6, match_duration_minutes: 15 },
+  },
+  {
+    id: 'cup-shield-day',
+    label: 'Cup + Shield day',
+    line: '32 teams · 6 courts · 4 h 40 min',
+    icon: 'fa-trophy',
+    preset: 'cup_shield',
+    courts: 6,
+    overrides: { max_teams: 32, championship_size: 16, plate_size: 16 },
+  },
+  {
+    id: 'cup-shield-evening',
+    label: 'Cup + Shield evening',
+    line: '16 teams · 4 courts · 3 h 20 min',
+    icon: 'fa-shield-halved',
+    preset: 'cup_shield',
+    courts: 4,
+    overrides: { max_teams: 16, championship_size: 8, plate_size: 8 },
+  },
+  {
+    id: 'box-league',
+    label: 'Everyone plays everyone',
+    line: '6 teams · 3 courts · 1 h 40 min',
+    icon: 'fa-rotate',
+    preset: 'round_robin',
+    courts: 3,
+    overrides: { max_teams: 6 },
+  },
+]
+
+export function getReadyMadeEvent(id?: string | null) {
+  return READY_MADE_EVENTS.find((e) => e.id === id) || null
+}
+
+/** Form values for a ready-made event (used by both create forms). */
+export function readyMadeFields(event: ReadyMadeEvent) {
+  const preset = getFormatPreset(event.preset)
+  return {
+    play_format: 'DOUBLES' as 'SINGLES' | 'DOUBLES',
+    scoring_mode: 'SIMPLE' as 'SIMPLE' | 'BEST_OF_3',
+    points_to_win: 21,
+    ...preset.defaults,
+    ...event.overrides,
+    format: preset.format,
+    enable_plate: preset.enablePlate,
+    number_of_courts: event.courts,
+  }
+}

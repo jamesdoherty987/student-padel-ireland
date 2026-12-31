@@ -427,13 +427,15 @@
   .create-tournament-modal .modal-footer .modal-actions,
   .edit-tournament-modal .modal-footer .modal-actions,
   .tf-step-actions {
-    flex-direction: column-reverse;
+    flex-direction: row;
+    flex-wrap: nowrap;
   }
 
   .create-tournament-modal .modal-footer .btn,
   .edit-tournament-modal .modal-footer .btn,
   .tf-step-actions .btn {
-    width: 100%;
+    flex: 1 1 0;
+    width: auto;
   }
 
   .create-tournament-modal.modal.modal-wide,
@@ -621,11 +623,4 @@
     max-height: min(96dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 0.5rem));
   }
 
-  .pe-footer-actions {
-    flex-direction: column-reverse;
-  }
-
-  .pe-footer-actions .btn {
-    width: 100%;
-  }
 }

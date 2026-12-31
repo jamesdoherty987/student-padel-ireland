@@ -21,6 +21,7 @@ import { cleanInviteCode } from '../utils/inviteCode'
 import { getRememberedPrivateInvite } from '../utils/privateEventAccess'
 import './Fixtures.css'
 import './Tournament.css'
+import '../components/TournamentForm.css'
 
 function sideName(m: Match, side: 'a' | 'b') {
   if (side === 'a') return m.team_a_name || m.team_a_placeholder || 'TBD'
@@ -39,6 +40,15 @@ function groupKey(m: Match) {
     return m.round.replace('GROUP_', '')
   }
   return m.round || ''
+}
+
+function roundName(m: Match) {
+  if (m.stage === 'GROUP') return `Group ${groupKey(m)}`
+  return knockoutRoundLabel(m.round, m.stage)
+}
+
+function isDone(m: Match) {
+  return m.status === 'COMPLETED' || m.status === 'WALKOVER' || m.status === 'CANCELLED'
 }
 
 function matchSort(a: Match, b: Match) {
@@ -60,6 +70,9 @@ export default function FixturesPage() {
   const { user } = useAuth()
   const [pdfError, setPdfError] = useState('')
   const [toast, setToast] = useState('')
+  const [view, setView] = useState<'time' | 'group'>('time')
+  const [mineOnly, setMineOnly] = useState(false)
+  const [query, setQuery] = useState('')
   const [scoreMatch, setScoreMatch] = useState<Match | null>(null)
   const inviteFromUrl = cleanInviteCode(params.get('code') || '')
   const inviteCode =
@@ -77,7 +90,7 @@ export default function FixturesPage() {
     queryFn: async () =>
       (await tournamentApi.matches(slug, { code: inviteCode || undefined })).data,
     enabled: !!slug && !!tournament,
-    refetchInterval: tournament?.can_manage ? 12000 : false,
+    refetchInterval: tournament?.can_manage ? 12000 : tournament?.status === 'LIVE' ? 20000 : false,
   })
 
   usePageSeo({
@@ -92,7 +105,36 @@ export default function FixturesPage() {
   const scoringMode =
     (tournament?.scoring_mode || 'SIMPLE').toUpperCase() === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE'
 
-  const sections = useMemo(() => {
+  const hasMine = matches.some((m) => !!m.my_side)
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return matches.filter((m) => {
+      if (mineOnly && !m.my_side) return false
+      if (!q) return true
+      const court = courtLabel(m.court_name, m.court_number)
+      return `${sideName(m, 'a')} ${sideName(m, 'b')} ${court} ${roundName(m)}`
+        .toLowerCase()
+        .includes(q)
+    })
+  }, [matches, mineOnly, query])
+
+  const timeSections = useMemo(() => {
+    const byTime = new Map<string, Match[]>()
+    for (const m of shown.filter((x) => !isDone(x)).sort(matchSort)) {
+      const key = m.scheduled_start || ''
+      byTime.set(key, [...(byTime.get(key) || []), m])
+    }
+    const out: SheetSection[] = Array.from(byTime.entries()).map(([start, list]) => ({
+      id: `time-${start || 'none'}`,
+      title: start ? formatTime(start) : 'No time yet',
+      matches: list.sort((a, b) => (a.court_number || 99) - (b.court_number || 99)),
+    }))
+    const finished = shown.filter(isDone).sort((a, b) => matchSort(b, a))
+    if (finished.length) out.push({ id: 'finished', title: 'Finished', matches: finished })
+    return out
+  }, [shown])
+
+  const groupSections = useMemo(() => {
     const out: SheetSection[] = []
     const groups = new Map<string, Match[]>()
     const social = new Map<string, Match[]>()
@@ -100,7 +142,7 @@ export default function FixturesPage() {
     const plate: Match[] = []
     const other: Match[] = []
 
-    for (const m of matches) {
+    for (const m of shown) {
       if (m.stage === 'GROUP') {
         const key = groupKey(m) || '?'
         const list = groups.get(key) || []
@@ -177,7 +219,8 @@ export default function FixturesPage() {
       })
     }
     return out
-  }, [matches])
+  }, [shown])
+  const sections = view === 'time' ? timeSections : groupSections
 
   const livePath = inviteCode
     ? `/t/${slug}/live?code=${encodeURIComponent(inviteCode)}`
@@ -255,7 +298,7 @@ export default function FixturesPage() {
       <main className="page fixtures-page">
         <BackButton fallbackTo={eventPath} />
         <header className="fixtures-head">
-          <p className="fixtures-kicker">Master sheet</p>
+          <p className="fixtures-kicker">Fixtures</p>
           <h1 className="page-title">{tournament.name}</h1>
           <p className="page-sub page-sub-tight">
             {tournament.venue} ·{' '}
@@ -290,29 +333,60 @@ export default function FixturesPage() {
                   : 'Download group-stage fixtures as A4 PDF'
               }
             >
-              Download groups PDF
+              Groups PDF
             </button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.print()}>
-              Print all
+              Print
             </button>
           </div>
           {pdfError ? <p className="form-error fixtures-pdf-error">{pdfError}</p> : null}
-          {!isOps && groupMatchCount > 0 ? (
-            <p className="fixtures-pdf-hint">
-              Group PDF only — compact multi-page A4 for large draws.
-            </p>
-          ) : null}
         </header>
 
         {matches.length === 0 ? (
           <div className="empty-state">
-            <p>No fixtures yet. Generate the draw to see the master sheet.</p>
+            <p>No fixtures yet. They appear here as soon as the draw is made.</p>
             <Link to={isOps ? managePath : eventPath} className="btn btn-primary">
               {isOps ? 'Open Control' : 'Back to event'}
             </Link>
           </div>
         ) : (
-          <div className="fixtures-sheet">
+          <div className={`fixtures-sheet is-by-${view}`}>
+            <div className="fixtures-filter">
+              <div className="pe-seg" role="group" aria-label="Order fixtures">
+                {(['time', 'group'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`pe-seg-btn${view === v ? ' is-active' : ''}`}
+                    aria-pressed={view === v}
+                    onClick={() => setView(v)}
+                  >
+                    {v === 'time' ? 'By time' : 'By round'}
+                  </button>
+                ))}
+              </div>
+              {hasMine ? (
+                <button
+                  type="button"
+                  className={`fixtures-mine${mineOnly ? ' is-active' : ''}`}
+                  aria-pressed={mineOnly}
+                  onClick={() => setMineOnly((v) => !v)}
+                >
+                  My matches
+                </button>
+              ) : null}
+              <input
+                className="form-input"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Find a team or court"
+                aria-label="Find a team or court"
+              />
+            </div>
+            {sections.length === 0 ? (
+              <p className="fixtures-none">No matches found. Try another name.</p>
+            ) : null}
             {sections.map((section) => (
               <section key={section.id} className="fixtures-section" id={section.id}>
                 <h2>{section.title}</h2>
@@ -330,10 +404,7 @@ export default function FixturesPage() {
                     </thead>
                     <tbody>
                       {section.matches.map((m) => {
-                        const done =
-                          m.status === 'COMPLETED' ||
-                          m.status === 'WALKOVER' ||
-                          m.status === 'CANCELLED'
+                        const done = isDone(m)
                         const scoreText = m.score ? formatMatchScore(m.score) : ''
                         const hasScore = !!(scoreText && scoreText !== '-')
                         const win = winnerSide(m)
@@ -352,6 +423,7 @@ export default function FixturesPage() {
                             className={[
                               done ? 'is-done' : '',
                               win ? 'has-winner' : '',
+                              m.my_side ? 'is-mine' : '',
                               canTap ? 'is-interactive' : '',
                             ]
                               .filter(Boolean)
@@ -375,6 +447,9 @@ export default function FixturesPage() {
                               {courtLabel(m.court_name, m.court_number)}
                             </td>
                             <td className="fixtures-match">
+                              {view === 'time' ? (
+                                <span className="fixtures-round">{roundName(m)}</span>
+                              ) : null}
                               <div className="fixtures-sides">
                                 <span
                                   className={[
@@ -445,6 +520,7 @@ export default function FixturesPage() {
       {scoreMatch && isOps ? (
         <OrganiserScoreModal
           match={scoreMatch}
+          pointsToWin={tournament.points_to_win}
           scoringMode={scoringMode}
           courtCount={tournament.number_of_courts || 8}
           eventDateIso={

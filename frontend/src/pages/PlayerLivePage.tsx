@@ -6,6 +6,7 @@ import LeaveTournamentButton from '../components/LeaveTournamentButton'
 import NavBar from '../components/NavBar'
 import OrganiserScoreModal from '../components/OrganiserScoreModal'
 import ScoreStep from '../components/ScoreStep'
+import SimpleScorePad, { simpleScoreError } from '../components/SimpleScorePad'
 import SponsorStrip from '../components/SponsorStrip'
 import TournamentBracket from '../components/TournamentBracket'
 import '../components/ScoreSheet.css'
@@ -26,7 +27,7 @@ import {
   knockoutRoundLabel,
   reminderPromiseCopy,
 } from '../utils/format'
-import { isSameLocalDay } from '../utils/matchTiming'
+import { isSameLocalDay, matchStartMs } from '../utils/matchTiming'
 import { getRememberedPrivateInvite } from '../utils/privateEventAccess'
 import {
   asQualPath,
@@ -169,18 +170,38 @@ function playerScorePayload(
   }
 }
 
-function opponentName(m: Match, myTeamId?: string) {
+/** The player's side of a match. Social pairs change every round, so trust the API first. */
+function mySide(m: Match, myTeamId?: string): 'A' | 'B' | null {
+  if (m.my_side) return m.my_side
   if (!myTeamId) return null
-  if (m.team_a_id === myTeamId) return m.team_b_name || m.team_b_placeholder || 'Opponent'
-  if (m.team_b_id === myTeamId) return m.team_a_name || m.team_a_placeholder || 'Opponent'
+  if (m.team_a_id === myTeamId) return 'A'
+  if (m.team_b_id === myTeamId) return 'B'
+  return null
+}
+
+function mySideId(m: Match, myTeamId?: string) {
+  const side = mySide(m, myTeamId)
+  return side === 'A' ? m.team_a_id : side === 'B' ? m.team_b_id : null
+}
+
+function opponentName(m: Match, myTeamId?: string) {
+  const side = mySide(m, myTeamId)
+  if (side === 'A') return m.team_b_name || m.team_b_placeholder || 'Opponent'
+  if (side === 'B') return m.team_a_name || m.team_a_placeholder || 'Opponent'
   return null
 }
 
 function mySideName(m: Match, myTeamId?: string, fallback = 'You') {
-  if (!myTeamId) return fallback
-  if (m.team_a_id === myTeamId) return m.team_a_name || fallback
-  if (m.team_b_id === myTeamId) return m.team_b_name || fallback
-  return fallback
+  const side = mySide(m, myTeamId)
+  if (!side) return fallback
+  return (side === 'A' ? m.team_a_name : m.team_b_name) || fallback
+}
+
+/** Americano / Mexicano sides are named "Player / Player": pick out the partner. */
+function socialPartner(m: Match, myTeamId: string | undefined, myName?: string | null) {
+  if (m.stage !== 'SOCIAL') return null
+  const names = mySideName(m, myTeamId, '').split(' / ')
+  return names.find((n) => n && n !== myName?.trim()) || null
 }
 
 function MatchNames({ m }: { m: Match }) {
@@ -208,6 +229,8 @@ function nextStatusChip(m: Match): { label: string; soft?: boolean } {
     return { label: 'Waiting on opponent', soft: true }
   }
   if (m.status === 'AWAITING_CONFIRM') return { label: 'Score pending', soft: true }
+  const start = matchStartMs(m)
+  if (start != null && start <= Date.now()) return { label: 'On now' }
   return { label: 'Up next', soft: true }
 }
 
@@ -236,8 +259,8 @@ type NextActions = {
 
 function proposedWinnerLabel(m: Match, myTeamId?: string) {
   if (!m.winner_id) return null
-  if (myTeamId && m.winner_id === myTeamId) return 'You won'
-  if (myTeamId && (m.team_a_id === myTeamId || m.team_b_id === myTeamId)) return 'They won'
+  const mineId = mySideId(m, myTeamId)
+  if (mineId) return m.winner_id === mineId ? 'You won' : 'They won'
   if (m.winner_id === m.team_a_id) return m.team_a_name || 'Team A'
   if (m.winner_id === m.team_b_id) return m.team_b_name || 'Team B'
   return null
@@ -431,6 +454,53 @@ function resolvePlayerFate(opts: {
   }
 }
 
+function ordinal(n: number) {
+  const rest = n % 100
+  if (rest >= 11 && rest <= 13) return `${n}th`
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`
+}
+
+/** Status when a player has no match left to play and a table decides the event. */
+function tableFate(opts: {
+  social: boolean
+  mexicano: boolean
+  allMatches: Match[]
+  myResults: Match[]
+  position: number
+  roundsPlanned: number
+  tournamentDone: boolean
+}): PlayerFate {
+  const { social, mexicano, allMatches, myResults, position, roundsPlanned, tournamentDone } = opts
+  const open = allMatches.filter(
+    (m) => !['COMPLETED', 'WALKOVER', 'CANCELLED'].includes(m.status),
+  )
+  const roundsDrawn = new Set(allMatches.map((m) => m.round)).size
+  const moreRounds = mexicano && !tournamentDone && roundsDrawn < roundsPlanned
+  if (moreRounds) {
+    const playedLatest = myResults.some((m) => m.round === `ROUND_${roundsDrawn}`)
+    return {
+      tone: 'wait',
+      badge: playedLatest ? 'WAITING' : 'RESTING',
+      title: playedLatest ? `Round ${roundsDrawn + 1} is next` : `You sit out round ${roundsDrawn}`,
+      body: open.length
+        ? `Your next court shows here as soon as the last ${
+            open.length === 1 ? 'match' : `${open.length} matches`
+          } of round ${roundsDrawn} finish${open.length === 1 ? 'es' : ''}.`
+        : 'Your next court shows here in a moment.',
+    }
+  }
+  const finished = tournamentDone || open.length === 0
+  const place = position ? ordinal(position) : ''
+  return {
+    tone: finished && position === 1 ? 'champion' : 'wait',
+    badge: finished ? 'FINAL' : 'DONE',
+    title: finished && place ? `You finished ${place}` : 'All your matches are played',
+    body: finished
+      ? `Every match is in. The full ${social ? 'leaderboard' : 'table'} is below.`
+      : `${place ? `You are ${place} right now. ` : ''}The table can still change until the last match ends.`,
+  }
+}
+
 function FateCard({ fate }: { fate: PlayerFate }) {
   return (
     <div className={`pl-next-card pl-fate pl-fate--${fate.tone}`} role="status">
@@ -448,6 +518,20 @@ function FateCard({ fate }: { fate: PlayerFate }) {
       <p className="pl-fate-body">{fate.body}</p>
     </div>
   )
+}
+
+/** Score with the player's own points first, whichever side of the draw they are on. */
+function myScoreText(m: Match, myTeamId?: string) {
+  if (!m.score || mySide(m, myTeamId) !== 'B') return formatMatchScore(m.score)
+  const s = m.score
+  return formatMatchScore({
+    set1_a: s.set1_b,
+    set1_b: s.set1_a,
+    set2_a: s.set2_b,
+    set2_b: s.set2_a,
+    set3_a: s.set3_b,
+    set3_b: s.set3_a,
+  })
 }
 
 function NextMatchCard({
@@ -475,44 +559,25 @@ function NextMatchCard({
   const sideA = next.team_a_name || next.team_a_placeholder || 'TBD'
   const sideB = next.team_b_name || next.team_b_placeholder || 'TBD'
   const pending = next.status === 'AWAITING_CONFIRM'
-  const scoreText =
-    next.score && formatMatchScore(next.score) !== '-' ? formatMatchScore(next.score) : null
+  const ownScore = myScoreText(next, myTeamId)
+  const scoreText = ownScore !== '-' ? ownScore : null
   const winnerText = proposedWinnerLabel(next, myTeamId)
 
-  const canTapScore = !!next.can_i_score && !next.needs_my_confirm && !pending
+  // Scoring is the main action once the match is due; before that it stays quiet
+  const start = matchStartMs(next)
+  const due =
+    next.status === 'LIVE' || next.status === 'CALLED' || start == null || start <= Date.now()
 
   return (
     <div
-      className={`pl-next-card pl-next-card--glance ${next.status === 'CALLED' ? 'is-called' : ''} ${next.status === 'LIVE' ? 'is-live' : ''} ${pending ? 'is-pending' : ''}${canTapScore ? ' is-tap-score' : ''}${path ? ` pl-next-card--${path}` : ''}`}
-      role={canTapScore ? 'button' : undefined}
-      tabIndex={canTapScore ? 0 : undefined}
-      onClick={
-        canTapScore
-          ? (e) => {
-              if ((e.target as HTMLElement).closest('button')) return
-              actions.onLogScore()
-            }
-          : undefined
-      }
-      onKeyDown={
-        canTapScore
-          ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                actions.onLogScore()
-              }
-            }
-          : undefined
-      }
+      className={`pl-next-card pl-next-card--glance ${next.status === 'CALLED' ? 'is-called' : ''} ${next.status === 'LIVE' ? 'is-live' : ''} ${pending ? 'is-pending' : ''}${path ? ` pl-next-card--${path}` : ''}`}
     >
-      {path ? (
-        <p className={`pl-path-pill pl-path-pill--${path}`}>
-          {path === 'cup' ? 'Cup' : 'Shield'}
-        </p>
-      ) : null}
       <div className="pl-next-top">
         <p className={`pl-go-now${chip.soft ? ' pl-go-now--soft' : ''}`}>{chip.label}</p>
-        <p className="pl-round">{round}</p>
+        <p className="pl-round">
+          {path ? `${path === 'cup' ? 'Cup' : 'Shield'} · ` : ''}
+          {round}
+        </p>
       </div>
 
       <div className="pl-next-facts" aria-label="Court and time">
@@ -532,8 +597,16 @@ function NextMatchCard({
         <strong className="pl-opponent-name">{opp || `${sideA} vs ${sideB}`}</strong>
         {opp ? (
           <span className="pl-you-line">
-            You{partnerLabel ? ` + ${partnerLabel}` : ''}
-            {mine && mine !== 'You' ? ` · ${mine}` : ''}
+            {next.stage === 'SOCIAL' ? (
+              <>
+                Your partner: <strong>{partnerLabel || 'TBC'}</strong>
+              </>
+            ) : (
+              <>
+                You{partnerLabel ? ` + ${partnerLabel}` : ''}
+                {mine && mine !== 'You' ? ` · ${mine}` : ''}
+              </>
+            )}
           </span>
         ) : null}
       </div>
@@ -570,7 +643,7 @@ function NextMatchCard({
               disabled={actions.confirming || actions.cancelling}
               onClick={actions.onConfirm}
             >
-              {actions.confirming ? '…' : 'Confirm'}
+              {actions.confirming ? 'Confirming…' : 'Yes, confirm'}
             </button>
             <button
               type="button"
@@ -578,24 +651,28 @@ function NextMatchCard({
               disabled={actions.cancelling || actions.confirming}
               onClick={actions.onDisagree}
             >
-              {actions.cancelling ? '…' : 'Fix'}
+              {actions.cancelling ? 'Opening…' : 'No, change it'}
             </button>
           </>
         ) : next.score_submitted_by_me && pending ? (
           <>
-            <p className="pl-pending-hint">Waiting on them.</p>
+            <p className="pl-pending-hint">Waiting for the other side to confirm. An organiser can confirm too.</p>
             <button
               type="button"
               className="btn btn-ghost btn-block pl-btn-on-dark"
               disabled={actions.cancelling}
               onClick={actions.onEditPending}
             >
-              {actions.cancelling ? '…' : 'Edit'}
+              {actions.cancelling ? 'Opening…' : 'Change score'}
             </button>
           </>
         ) : next.can_i_score ? (
-          <button type="button" className="btn btn-primary btn-block" onClick={actions.onLogScore}>
-            Score this match
+          <button
+            type="button"
+            className={`btn btn-block ${due ? 'btn-primary' : 'btn-ghost pl-btn-on-dark'}`}
+            onClick={actions.onLogScore}
+          >
+            Enter score
           </button>
         ) : null}
       </div>
@@ -958,6 +1035,8 @@ export default function PlayerLivePage() {
         team_id: string
         team_name: string
         points: number
+        played?: number
+        wins?: number
         qualification?: QualPath | string | null
       }>
     }>
@@ -1087,7 +1166,8 @@ export default function PlayerLivePage() {
   const standings = standingsPreview
   const formatUpper = (t.format || 'GROUP_KNOCKOUT').toUpperCase()
   const showQualBadges =
-    standings.length > 0 &&
+    // Before the first result every table is just alphabetical
+    standings.some((g) => g.standings.some((r) => (r.played ?? 1) > 0)) &&
     formatUpper !== 'ROUND_ROBIN' &&
     formatUpper !== 'GROUP_STAGE' &&
     formatUpper !== 'AMERICANO' &&
@@ -1108,6 +1188,12 @@ export default function PlayerLivePage() {
   const championshipMatches = bracketMatches.filter((m) => m.stage === 'KNOCKOUT')
   const plateMatches = bracketMatches.filter((m) => m.stage === 'PLATE')
   const knockoutMatches = [...championshipMatches, ...plateMatches]
+  // A Shield player's own bracket comes first
+  const bracketOrder: Array<'KNOCKOUT' | 'PLATE'> = plateMatches.some(
+    (m) => !!mySide(m, myTeamId),
+  )
+    ? ['PLATE', 'KNOCKOUT']
+    : ['KNOCKOUT', 'PLATE']
   const knockoutActive = isKnockoutActive(allMatches)
   const groupsDone =
     drawReady &&
@@ -1119,17 +1205,39 @@ export default function PlayerLivePage() {
   const apiQualification = asQualPath(
     (data as { my_qualification?: QualPath | string | null }).my_qualification,
   )
-  const myQualification =
-    apiQualification || (myTeamId ? asQualPath(qualByTeam[myTeamId]) : null) || null
+  // Only Cup / Shield / knockout events have a path to be on
+  const myRow = standings.flatMap((g) => g.standings).find((r) => r.team_id === myTeamId)
+  const myQualification = showQualBadges && (myRow?.played ?? 1) > 0
+    ? apiQualification || (myTeamId ? asQualPath(qualByTeam[myTeamId]) : null) || null
+    : null
   // Placeholder next_match from API is only to stop old app builds flashing “you’re out”.
   const waitingNext = !!(next && (next as { awaiting_knockout_draw?: boolean }).awaiting_knockout_draw)
   const realNext = waitingNext || awaitingKnockoutDraw ? null : next
   const myOnCourt =
     hasPaidEntry && realNext && (realNext.status === 'LIVE' || realNext.status === 'CALLED')
   const drawFilled = knockoutDrawFilled(allMatches)
+  const isSocial = formatUpper === 'AMERICANO' || formatUpper === 'MEXICANO'
+  /** Formats decided by a table, with no knockout to wait for. */
+  const isTableFormat =
+    isSocial || formatUpper === 'ROUND_ROBIN' || formatUpper === 'GROUP_STAGE'
+  const myTable = standings.find((g) => g.standings.some((r) => r.team_id === myTeamId))
+  const myPosition = myTable
+    ? myTable.standings.findIndex((r) => r.team_id === myTeamId) + 1
+    : 0
+  const otherTables = standings.filter((g) => g !== myTable)
   const playerFate =
     hasPaidEntry && !realNext && matchDayLive
-      ? awaitingKnockoutDraw || !drawFilled
+      ? isTableFormat
+        ? tableFate({
+            social: isSocial,
+            allMatches,
+            myResults,
+            position: myPosition,
+            roundsPlanned: t.social_rounds || 0,
+            mexicano: formatUpper === 'MEXICANO',
+            tournamentDone: t.status === 'COMPLETED',
+          })
+        : awaitingKnockoutDraw || !drawFilled
         ? myQualification === 'cup' || myQualification === 'shield' || myQualification === 'qualify'
           ? {
               tone: myQualification,
@@ -1259,6 +1367,42 @@ export default function PlayerLivePage() {
     }
     openScoreSheet(m, { mode: 'log' })
   }
+
+  const renderTable = (g: (typeof standings)[number]) => (
+    <section key={g.group} className="pl-block">
+      <h2>
+        {isSocial
+          ? 'Leaderboard'
+          : formatUpper === 'ROUND_ROBIN'
+            ? 'Standings'
+            : `${g === myTable ? 'Your group · ' : ''}Group ${g.group}`}
+      </h2>
+      <ol className={`pl-table${showQualBadges ? ' pl-table--qual' : ''}`}>
+        {g.standings.map((row, i) => {
+          const path = showQualBadges
+            ? ((row.qualification || qualByTeam[row.team_id] || null) as QualPath | null)
+            : null
+          const isMe = row.team_id === myTeamId
+          return (
+            <li key={row.team_id} className={`${isMe ? 'me' : ''}${path ? ` pl-row--${path}` : ''}`}>
+              <span className="pos">{i + 1}.</span>
+              <span className="name">
+                {row.team_name}
+                <span className="pl-table-sub">
+                  {isMe ? 'You · ' : ''}
+                  {row.played} played · {row.wins} won
+                </span>
+              </span>
+              {path ? (
+                <span className={`pl-qual pl-qual--${path}`}>{qualificationLabel(path)}</span>
+              ) : null}
+              <span className="pts">{row.points} pts</span>
+            </li>
+          )
+        })}
+      </ol>
+    </section>
+  )
 
   const leaveBtn = canLeave ? (
     <LeaveTournamentButton
@@ -1509,7 +1653,9 @@ export default function PlayerLivePage() {
                   next={realNext}
                   slug={slug}
                   myTeamId={myTeamId}
-                  partnerLabel={partnerLabel}
+                  partnerLabel={
+                    socialPartner(realNext, myTeamId, user?.full_name) || partnerLabel
+                  }
                   actions={nextActions}
                 />
               </div>
@@ -1583,6 +1729,11 @@ export default function PlayerLivePage() {
                       <div className="pl-sched-vs">
                         {opp ? (
                           <>
+                            {m.stage === 'SOCIAL' ? (
+                              <span className="pl-sched-with">
+                                With {socialPartner(m, myTeamId, user?.full_name) || 'TBC'}
+                              </span>
+                            ) : null}
                             <span className="pl-sched-vs-label">vs</span> {opp}
                           </>
                         ) : (
@@ -1609,7 +1760,7 @@ export default function PlayerLivePage() {
             <h2>Your results</h2>
             <ul className="pl-results">
               {myResults.map((m) => {
-                const won = m.winner_id ? m.winner_id === myTeamId : null
+                const won = m.winner_id ? m.winner_id === mySideId(m, myTeamId) : null
                 const mark = won === true ? '✓' : won === false ? '✗' : '·'
                 const path = pathFromMatchStage(m.stage)
                 const round = path
@@ -1620,7 +1771,7 @@ export default function PlayerLivePage() {
                 return (
                   <li key={m.id} className={won === true ? 'win' : won === false ? 'loss' : ''}>
                     <span className="pl-result-score">
-                      {mark} {formatMatchScore(m.score)}
+                      {mark} {myScoreText(m, myTeamId)}
                     </span>
                     <span className="pl-result-meta">
                       {path ? (
@@ -1630,10 +1781,7 @@ export default function PlayerLivePage() {
                       ) : null}
                       <span className="pl-result-vs">
                         {round ? `${round} · ` : ''}
-                        vs{' '}
-                        {m.team_a_id === myTeamId
-                          ? m.team_b_name || 'Opponent'
-                          : m.team_a_name || 'Opponent'}
+                        vs {opponentName(m, myTeamId) || 'Opponent'}
                       </span>
                     </span>
                   </li>
@@ -1673,85 +1821,36 @@ export default function PlayerLivePage() {
                 </div>
               </div>
             ) : null}
-            {standings.map((g) => (
-              <section key={g.group} className="pl-block">
-                <h2>
-                  {formatUpper === 'AMERICANO' || formatUpper === 'MEXICANO'
-                    ? g.group === 'Leaderboard' || g.group === 'A'
-                      ? 'Leaderboard'
-                      : g.group
-                    : formatUpper === 'ROUND_ROBIN'
-                      ? 'Standings'
-                      : `Group ${g.group}`}
-                </h2>
-                <ol className={`pl-table${showQualBadges ? ' pl-table--qual' : ''}`}>
-                  {g.standings.map((row, i) => {
-                    const path = (row.qualification ||
-                      qualByTeam[row.team_id] ||
-                      null) as QualPath | null
-                    const qual = qualificationLabel(path)
-                    return (
-                      <li
-                        key={row.team_id}
-                        className={`${row.team_id === myTeamId ? 'me' : ''}${
-                          path ? ` pl-row--${path}` : ''
-                        }`}
-                      >
-                        <span className="pos">{i + 1}.</span>
-                        <span className="name">{row.team_name}</span>
-                        {qual ? (
-                          <span
-                            className={`pl-qual pl-qual--${path || 'out'}`}
-                            title={
-                              path === 'cup'
-                                ? 'Through to the Cup'
-                                : path === 'shield'
-                                  ? 'Through to the Shield'
-                                  : path === 'qualify'
-                                    ? 'Through to the knockout'
-                                    : 'Does not advance'
-                            }
-                          >
-                            {path === 'cup'
-                              ? '→ Cup'
-                              : path === 'shield'
-                                ? '→ Shield'
-                                : path === 'qualify'
-                                  ? '→ Through'
-                                  : 'Out'}
-                          </span>
-                        ) : null}
-                        <span className="pts">{row.points} pts</span>
-                      </li>
-                    )
-                  })}
-                </ol>
-              </section>
-            ))}
+            {myTable ? renderTable(myTable) : null}
+            {myTable && otherTables.length > 0 ? (
+              <details className="pl-other-tables">
+                <summary>
+                  {otherTables.length === 1 ? '1 other group' : `${otherTables.length} other groups`}
+                </summary>
+                {otherTables.map(renderTable)}
+              </details>
+            ) : (
+              otherTables.map(renderTable)
+            )}
           </div>
         )}
 
         {/* Bracket is KNOCKOUT / PLATE only — never group fixtures */}
         {matchesFetched && knockoutActive && knockoutMatches.length > 0 && (
           <section className="pl-block pl-bracket" id="pl-draw">
-            {championshipMatches.length > 0 && (
-              <TournamentBracket
-                matches={championshipMatches}
-                myTeamId={myTeamId}
-                stage="KNOCKOUT"
-                onScoreMatch={isOps || hasPaidEntry ? onBracketScore : undefined}
-                scoreOwnMatchesOnly={!isOps}
-              />
-            )}
-            {plateMatches.length > 0 && (
-              <TournamentBracket
-                matches={plateMatches}
-                myTeamId={myTeamId}
-                stage="PLATE"
-                onScoreMatch={isOps || hasPaidEntry ? onBracketScore : undefined}
-                scoreOwnMatchesOnly={!isOps}
-              />
-            )}
+            {bracketOrder.map((stage) => {
+              const list = stage === 'PLATE' ? plateMatches : championshipMatches
+              return list.length > 0 ? (
+                <TournamentBracket
+                  key={stage}
+                  matches={list}
+                  myTeamId={myTeamId}
+                  stage={stage}
+                  onScoreMatch={isOps || hasPaidEntry ? onBracketScore : undefined}
+                  scoreOwnMatchesOnly={!isOps}
+                />
+              ) : null
+            })}
           </section>
         )}
 
@@ -1888,12 +1987,13 @@ export default function PlayerLivePage() {
                   winnerId,
                 })
               if (mode !== 'BEST_OF_3') {
-                if (!winnerId) {
-                  setScoreError('Tap who won')
-                  return
-                }
-                if (sets.set1_a === sets.set1_b && (sets.set1_a > 0 || sets.set1_b > 0)) {
-                  setScoreError('Score can’t be tied — change it or leave both at 0')
+                const problem = simpleScoreError(
+                  { a: sets.set1_a, b: sets.set1_b, winnerId },
+                  { a: scoringMatch.team_a_id, b: scoringMatch.team_b_id },
+                  scoringMatch.stage === 'SOCIAL',
+                )
+                if (problem) {
+                  setScoreError(problem)
                   return
                 }
                 submit()
@@ -1947,99 +2047,42 @@ export default function PlayerLivePage() {
                 : scoreSheetMode === 'edit'
                   ? 'Update, then send again.'
                   : tournamentScoringMode(data?.tournament?.scoring_mode) === 'BEST_OF_3'
-                    ? 'Best of 3 · they confirm'
-                    : 'They confirm'}
+                    ? 'Best of 3 sets. The other side confirms it.'
+                    : 'The other side confirms it.'}
             </p>
             {tournamentScoringMode(data?.tournament?.scoring_mode) !== 'BEST_OF_3' ? (
-              <>
-                <p className="muted-note" style={{ marginTop: 0, marginBottom: '0.65rem' }}>
-                  Tap the winner. Score optional.
-                </p>
-                <div className="score-team-grid" role="group" aria-label="Winner and score">
-                  <div
-                    className={`score-team-card ${
-                      winnerId === scoringMatch.team_a_id ? 'is-winner' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="score-team-win"
-                      onClick={() => setWinnerId(scoringMatch.team_a_id || '')}
-                    >
-                      <span className="score-team-win-label">
-                        {winnerId === scoringMatch.team_a_id
-                          ? 'Winner'
-                          : scoringMatch.team_a_id === myTeamId
-                            ? 'We won'
-                            : 'Tap if won'}
-                      </span>
-                      <strong>{scoringMatch.team_a_name || 'Team A'}</strong>
-                    </button>
-                    <div className="score-team-points">
-                      <span className="score-team-points-label">
-                        {scoringMatch.team_a_id === myTeamId ? 'Your score' : 'Their score'}
-                      </span>
-                      <ScoreStep
-                        label={`${scoringMatch.team_a_name || 'Team A'} score`}
-                        value={sets.set1_a}
-                        max={99}
-                        onChange={(n) => {
-                          setSets((s) => ({ ...s, set1_a: n }))
-                          if (n > sets.set1_b) setWinnerId(scoringMatch.team_a_id || '')
-                          else if (n < sets.set1_b) setWinnerId(scoringMatch.team_b_id || '')
-                        }}
-                      />
-                    </div>
-                  </div>
-                  <div
-                    className={`score-team-card ${
-                      winnerId === scoringMatch.team_b_id ? 'is-winner' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="score-team-win"
-                      onClick={() => setWinnerId(scoringMatch.team_b_id || '')}
-                    >
-                      <span className="score-team-win-label">
-                        {winnerId === scoringMatch.team_b_id
-                          ? 'Winner'
-                          : scoringMatch.team_b_id === myTeamId
-                            ? 'We won'
-                            : 'Tap if won'}
-                      </span>
-                      <strong>{scoringMatch.team_b_name || 'Team B'}</strong>
-                    </button>
-                    <div className="score-team-points">
-                      <span className="score-team-points-label">
-                        {scoringMatch.team_b_id === myTeamId ? 'Your score' : 'Their score'}
-                      </span>
-                      <ScoreStep
-                        label={`${scoringMatch.team_b_name || 'Team B'} score`}
-                        value={sets.set1_b}
-                        max={99}
-                        onChange={(n) => {
-                          setSets((s) => ({ ...s, set1_b: n }))
-                          if (n > sets.set1_a) setWinnerId(scoringMatch.team_b_id || '')
-                          else if (n < sets.set1_a) setWinnerId(scoringMatch.team_a_id || '')
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </>
+              <SimpleScorePad
+                sideA={{
+                  id: scoringMatch.team_a_id || '',
+                  name: scoringMatch.team_a_name || 'Team A',
+                  tag: mySide(scoringMatch, myTeamId) === 'A' ? 'Your side' : undefined,
+                }}
+                sideB={{
+                  id: scoringMatch.team_b_id || '',
+                  name: scoringMatch.team_b_name || 'Team B',
+                  tag: mySide(scoringMatch, myTeamId) === 'B' ? 'Your side' : undefined,
+                }}
+                value={{ a: sets.set1_a, b: sets.set1_b, winnerId }}
+                target={t.points_to_win}
+                pointsRequired={scoringMatch.stage === 'SOCIAL'}
+                onChange={(v) => {
+                  setScoreError('')
+                  setSets((prev) => ({ ...prev, set1_a: v.a, set1_b: v.b }))
+                  setWinnerId(v.winnerId)
+                }}
+              />
             ) : (
               <>
                 <div className="score-sides-label">
                   <div>
                     <span className="muted-note">
-                      {scoringMatch.team_a_id === myTeamId ? 'You' : 'Opponent'}
+                      {mySide(scoringMatch, myTeamId) === 'A' ? 'Your side' : 'Opponents'}
                     </span>
                     <strong>{scoringMatch.team_a_name || 'Team A'}</strong>
                   </div>
                   <div>
                     <span className="muted-note">
-                      {scoringMatch.team_b_id === myTeamId ? 'You' : 'Opponent'}
+                      {mySide(scoringMatch, myTeamId) === 'B' ? 'Your side' : 'Opponents'}
                     </span>
                     <strong>{scoringMatch.team_b_name || 'Team B'}</strong>
                   </div>
@@ -2093,7 +2136,7 @@ export default function PlayerLivePage() {
                     ? 'Send corrected score'
                     : scoreSheetMode === 'edit'
                       ? 'Send updated score'
-                      : 'Send for confirm'}
+                      : 'Send score'}
               </button>
               <button
                 type="button"
@@ -2115,6 +2158,7 @@ export default function PlayerLivePage() {
         <OrganiserScoreModal
           match={opsMatch}
           scoringMode={opsScoringMode}
+          pointsToWin={t.points_to_win}
           courtCount={t.number_of_courts || 8}
           eventDateIso={t.event_date ? String(t.event_date).slice(0, 10) : null}
           slug={slug}

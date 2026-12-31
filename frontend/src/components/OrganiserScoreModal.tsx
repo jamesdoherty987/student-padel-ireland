@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { confirmDialog } from './ConfirmDialog'
 import ScoreStep from './ScoreStep'
+import SimpleScorePad, { simpleScoreError } from './SimpleScorePad'
 import './ScoreSheet.css'
 import { scrollFieldAboveKeyboard, useKeyboardInset } from '../hooks/useKeyboardInset'
 import { hapticSuccess } from '../native/haptics'
@@ -76,6 +77,7 @@ function hhmmFromIso(iso?: string | null) {
 export default function OrganiserScoreModal({
   match,
   scoringMode = 'SIMPLE',
+  pointsToWin,
   courtCount = 8,
   eventDateIso,
   slug,
@@ -84,6 +86,7 @@ export default function OrganiserScoreModal({
 }: {
   match: Match
   scoringMode?: OrganiserScoringMode | string
+  pointsToWin?: number | null
   courtCount?: number
   /** YYYY-MM-DD preferred when changing time */
   eventDateIso?: string | null
@@ -234,7 +237,7 @@ export default function OrganiserScoreModal({
         vars.status === 'SCHEDULED'
           ? 'Result cleared'
           : name
-            ? `${name} wins — bracket updated`
+            ? `Saved — ${name} won`
             : 'Score saved'
       onSaved?.(toast)
       onClose()
@@ -262,6 +265,7 @@ export default function OrganiserScoreModal({
   })
 
   const canScore = !!(match.team_a_id && match.team_b_id)
+  const pointsRequired = match.stage === 'SOCIAL'
   const winnerName =
     form.winner_id === match.team_a_id
       ? match.team_a_name || 'Team A'
@@ -288,12 +292,13 @@ export default function OrganiserScoreModal({
     }
     if (next.status === 'COMPLETED' || next.status === 'WALKOVER') {
       if (simple) {
-        if (!next.winner_id) {
-          setError('Tap who won.')
-          return
-        }
-        if (next.set1_a === next.set1_b && (next.set1_a > 0 || next.set1_b > 0)) {
-          setError('Score can’t be tied — change it or leave both at 0.')
+        const problem = simpleScoreError(
+          { a: next.set1_a, b: next.set1_b, winnerId: next.winner_id },
+          { a: match.team_a_id, b: match.team_b_id },
+          pointsRequired && next.status === 'COMPLETED',
+        )
+        if (problem) {
+          setError(problem)
           return
         }
       } else if (next.status === 'COMPLETED') {
@@ -432,8 +437,23 @@ export default function OrganiserScoreModal({
           <p className="muted-note">Waiting on a previous round. You can still move court or time.</p>
         ) : (
           <>
+            {simple ? (
+              <SimpleScorePad
+                sideA={{ id: match.team_a_id || '', name: match.team_a_name || 'Team A' }}
+                sideB={{ id: match.team_b_id || '', name: match.team_b_name || 'Team B' }}
+                value={{ a: form.set1_a, b: form.set1_b, winnerId: form.winner_id }}
+                target={pointsToWin}
+                pointsRequired={pointsRequired && form.status !== 'WALKOVER'}
+                disabled={scoreMut.isPending}
+                onChange={(v) => {
+                  setError('')
+                  setForm({ ...form, set1_a: v.a, set1_b: v.b, winner_id: v.winnerId })
+                }}
+              />
+            ) : (
+              <>
             <p className="muted-note" style={{ marginTop: 0 }}>
-              Tap who won. Score optional.
+              Tap who won. Set scores are optional.
             </p>
             <div className="score-team-grid" role="group" aria-label="Who won">
               <div
@@ -451,22 +471,6 @@ export default function OrganiserScoreModal({
                   </span>
                   <strong>{match.team_a_name || 'Team A'}</strong>
                 </button>
-                {simple && (
-                  <div className="score-team-points">
-                    <span className="score-team-points-label">Score</span>
-                    <ScoreStep
-                      label={`${match.team_a_name || 'Team A'} score`}
-                      value={form.set1_a}
-                      max={99}
-                      onChange={(n) => {
-                        const next = { ...form, set1_a: n, status: 'COMPLETED' }
-                        if (n > form.set1_b) next.winner_id = match.team_a_id || ''
-                        else if (n < form.set1_b) next.winner_id = match.team_b_id || ''
-                        setForm(next)
-                      }}
-                    />
-                  </div>
-                )}
               </div>
               <div
                 className={`score-team-card ${
@@ -485,24 +489,10 @@ export default function OrganiserScoreModal({
                   </span>
                   <strong>{match.team_b_name || 'Team B'}</strong>
                 </button>
-                {simple && (
-                  <div className="score-team-points">
-                    <span className="score-team-points-label">Score</span>
-                    <ScoreStep
-                      label={`${match.team_b_name || 'Team B'} score`}
-                      value={form.set1_b}
-                      max={99}
-                      onChange={(n) => {
-                        const next = { ...form, set1_b: n, status: 'COMPLETED' }
-                        if (n > form.set1_a) next.winner_id = match.team_b_id || ''
-                        else if (n < form.set1_a) next.winner_id = match.team_a_id || ''
-                        setForm(next)
-                      }}
-                    />
-                  </div>
-                )}
               </div>
             </div>
+              </>
+            )}
             <div className="org-score-meta">
               <button
                 type="button"
@@ -518,7 +508,7 @@ export default function OrganiserScoreModal({
               </button>
               {winnerName && !hasAnyScore ? (
                 <span className="muted-note org-score-hint">
-                  No score — {winnerName} still advances.
+                  {pointsRequired && form.status !== 'WALKOVER' ? 'Points decide the leaderboard, so add the score.' : `No score — ${winnerName} still gets the win.`}
                 </span>
               ) : null}
             </div>

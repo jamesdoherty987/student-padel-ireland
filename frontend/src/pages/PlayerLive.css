@@ -24,13 +24,23 @@
     align-items: start;
   }
 
-  .pl-header {
-    grid-column: 1 / -1;
+  .pl-page > * {
+    grid-column: 1;
   }
 
-  .pl-next {
+  .pl-page > .back-btn {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .pl-page > .pl-header {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .pl-page > .pl-next {
     grid-column: 2;
-    grid-row: 2 / span 40;
+    grid-row: 3 / span 40;
     position: sticky;
     top: 5.5rem;
     margin-bottom: 0;
@@ -234,7 +244,7 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 .pl-live-games {
-  font-family: var(--font-display);
+  font-family: inherit;
   font-weight: 750;
   font-size: 1.05rem;
   color: var(--court-deep);
@@ -303,15 +313,6 @@ a.pl-role-switch-btn:hover.is-active,
   background: linear-gradient(155deg, #0b3d2e 0%, #146644 100%);
 }
 
-.pl-next-card--glance.is-tap-score {
-  cursor: pointer;
-}
-
-.pl-next-card--glance.is-tap-score:focus-visible {
-  outline: 2px solid #c8e600;
-  outline-offset: 3px;
-}
-
 .pl-next-top {
   display: flex;
   flex-wrap: wrap;
@@ -362,10 +363,11 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 .pl-fact-value {
-  font-family: var(--font-display);
-  font-size: clamp(1.35rem, 5.5vw, 1.75rem);
+  font-family: inherit;
+  font-size: clamp(1.6rem, 7vw, 2.1rem);
   font-weight: 750;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
   color: #fff;
   overflow-wrap: anywhere;
@@ -391,7 +393,7 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 .pl-opponent-name {
-  font-family: var(--font-display);
+  font-family: inherit;
   font-size: clamp(1.35rem, 5vw, 1.7rem);
   font-weight: 750;
   letter-spacing: -0.02em;
@@ -566,7 +568,7 @@ a.pl-role-switch-btn:hover.is-active,
 
 .pl-sched-court {
   grid-area: court;
-  font-family: var(--font-display);
+  font-family: inherit;
   font-weight: 750;
   font-size: 1.05rem;
   color: var(--court-deep);
@@ -614,7 +616,7 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 .pl-court {
-  font-family: var(--font-display);
+  font-family: inherit;
   font-size: clamp(1.55rem, 5vw, 2rem);
   font-weight: 750;
   letter-spacing: -0.02em;
@@ -653,7 +655,7 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 .pl-vs span {
-  font-family: var(--font-display);
+  font-family: inherit;
   color: var(--ball);
   letter-spacing: 0.12em;
   font-size: 0.95rem;
@@ -1186,7 +1188,7 @@ a.pl-role-switch-btn:hover.is-active,
 
 .pl-fate-title {
   margin: 0 0 0.45rem;
-  font-family: var(--font-display);
+  font-family: inherit;
   font-size: clamp(1.55rem, 5vw, 1.95rem);
   font-weight: 750;
   letter-spacing: -0.02em;
@@ -1375,3 +1377,51 @@ a.pl-role-switch-btn:hover.is-active,
 }
 
 /* Score sheet styles live in components/ScoreSheet.css */
+
+.pl-table-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.pl-other-tables {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.pl-other-tables > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  color: var(--court-deep);
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.pl-other-tables > summary::-webkit-details-marker {
+  display: none;
+}
+
+.pl-other-tables > summary::after {
+  content: 'Show';
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.pl-other-tables[open] > summary::after {
+  content: 'Hide';
+}
+
+.pl-sched-with {
+  display: block;
+  color: var(--court-deep);
+  font-weight: 700;
+}
+
+.pl-next-card .pl-btn-on-dark {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}

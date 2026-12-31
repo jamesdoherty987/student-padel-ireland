@@ -44,10 +44,6 @@
   flex: 1 1 auto;
 }
 
-.app-sidebar-brand .brand-logo-text {
-  font-size: 0.92rem;
-}
-
 .app-sidebar-bell {
   display: flex;
   align-items: center;
