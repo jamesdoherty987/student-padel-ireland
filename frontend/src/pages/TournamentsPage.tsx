@@ -275,6 +275,8 @@ export default function TournamentsPage() {
     return yourEvents[0] || null
   }, [user, yourEvents])
 
+  const otherEvents = useMemo(() => yourEvents.filter((e) => e !== nextUp), [yourEvents, nextUp])
+
   // On the day, the hub answers "where do I play next?" without opening the event.
   const playingSlug =
     nextUp?.status === 'LIVE' && nextUp.entered ? nextUp.href.replace('/t/', '') : ''
@@ -298,10 +300,15 @@ export default function TournamentsPage() {
         return false
       }
       if (filter === 'past' && e.status !== 'COMPLETED' && e.status !== 'CANCELLED') return false
+      // Your own events have their list above, and finished ones have the Past filter
+      if (filter === 'all' && !q) {
+        if (e.status === 'COMPLETED' || e.status === 'CANCELLED') return false
+        return !(user && (e.entered || e.owned))
+      }
       if (!q) return true
       return `${e.name} ${e.line} ${e.meta}`.toLowerCase().includes(q)
     })
-  }, [events, filter, query])
+  }, [events, filter, query, user])
 
   const emptyMessage = (() => {
     if (events.length === 0) {
@@ -319,7 +326,7 @@ export default function TournamentsPage() {
     if (filter === 'live') return 'No live events right now.'
     if (filter === 'upcoming') return 'No upcoming events right now.'
     if (filter === 'past') return 'No past events yet.'
-    return 'No events to show.'
+    return 'Nothing else is open right now.'
   })()
 
   const visibleFilters = FILTERS.filter((f) => f.id !== 'mine' || !!user)
@@ -388,13 +395,13 @@ export default function TournamentsPage() {
             </button>
           </section>
 
-          {user && yourEvents.length > 0 && !isLoading && (
+          {user && otherEvents.length > 0 && !isLoading && (
             <section className="play-your-events" aria-label="Your events">
               <div className="section-head">
-                <h2>Your events</h2>
+                <h2>Your other events</h2>
               </div>
               <div className="tour-list tour-list--compact">
-                {yourEvents.slice(0, 6).map((e) => {
+                {otherEvents.slice(0, 6).map((e) => {
                   const cta = eventCta(e)
                   return (
                     <div key={e.key} className="play-event-row">
@@ -430,7 +437,7 @@ export default function TournamentsPage() {
 
         <section className="play-browse" aria-label="Browse events">
           <div className="section-head">
-            <h2>Browse</h2>
+            <h2>Find an event</h2>
           </div>
 
           <div className="tour-toolbar">
@@ -492,7 +499,7 @@ export default function TournamentsPage() {
                   </HaveCodeButton>
                 </div>
               )}
-              {events.length > 0 && !codeFromSearch && (
+              {events.length > 0 && !codeFromSearch && (filter !== 'all' || !!query.trim()) && (
                 <div className="header-actions">
                   <button
                     type="button"

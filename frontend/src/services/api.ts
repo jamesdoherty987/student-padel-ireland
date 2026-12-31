@@ -224,6 +224,8 @@ export type ManageDashRow = {
   paid_registrations: number
   live_matches: number
   completed_matches: number
+  total_matches?: number
+  scores_to_confirm?: number
   has_fixtures?: boolean
   checked_in: number
   is_owner?: boolean
@@ -249,6 +251,8 @@ export type Match = {
   ratings_applied?: boolean
   entered_by_id?: string | null
   confirmed_by_id?: string | null
+  /** When the score went in, i.e. when the court came free. */
+  finished_at?: string | null
   sort_order?: number
   next_match_id?: string | null
   next_match_slot?: string | null

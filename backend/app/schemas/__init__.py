@@ -537,6 +537,8 @@ class MatchOut(BaseModel):
     ratings_applied: bool = False
     entered_by_id: Optional[UUID] = None
     confirmed_by_id: Optional[UUID] = None
+    # When the score went in, i.e. when the court came free
+    finished_at: Optional[datetime] = None
     sort_order: int = 0
     next_match_id: Optional[UUID] = None
     next_match_slot: Optional[str] = None

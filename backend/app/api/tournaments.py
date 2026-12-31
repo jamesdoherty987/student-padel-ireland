@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -10,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import case, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import (
@@ -1144,6 +1145,7 @@ def _match_out(
     m: Match,
     court_names: dict[int, str] | None = None,
     viewer: User | None = None,
+    members: dict[UUID, set[UUID]] | None = None,
 ) -> MatchOut:
     team_a = db.get(Team, m.team_a_id) if m.team_a_id else None
     team_b = db.get(Team, m.team_b_id) if m.team_b_id else None
@@ -1171,7 +1173,11 @@ def _match_out(
     needs_my_confirm = False
     score_submitted_by_me = False
     my_side: str | None = None
-    if viewer:
+    if viewer and (
+        members is None
+        or viewer.id in members.get(m.team_a_id, ())
+        or viewer.id in members.get(m.team_b_id, ())
+    ):
         on_team = _user_team_on_match(db, m, viewer.id)
         if on_team:
             my_side = "A" if on_team == m.team_a_id else "B"
@@ -1213,6 +1219,17 @@ def _match_out(
         ratings_applied=bool(getattr(m, "ratings_applied", False)),
         entered_by_id=entered_by_id,
         confirmed_by_id=confirmed_by_id,
+        finished_at=(
+            m.score.updated_at
+            if m.score
+            and m.status
+            in (
+                MatchStatus.AWAITING_CONFIRM.value,
+                MatchStatus.COMPLETED.value,
+                MatchStatus.WALKOVER.value,
+            )
+            else None
+        ),
         sort_order=int(getattr(m, "sort_order", 0) or 0),
         next_match_id=m.next_match_id,
         next_match_slot=m.next_match_slot,
@@ -4032,6 +4049,29 @@ def _require_social_points(m: Match, a: int, b: int) -> None:
         )
 
 
+def _matches_out(
+    db: Session, t: Tournament, matches: list[Match], viewer: User | None = None
+) -> list[MatchOut]:
+    """
+    Serialise a whole fixture list with a fixed number of queries.
+
+    Every phone at the event polls this, so one query per match adds up quickly.
+    """
+    team_ids = {tid for m in matches for tid in (m.team_a_id, m.team_b_id) if tid}
+    # Held in a variable so the session keeps them loaded for db.get in _match_out
+    teams = db.query(Team).filter(Team.id.in_(team_ids)).all() if team_ids else []
+    members: dict[UUID, set[UUID]] = {team.id: set() for team in teams}
+    if viewer and team_ids:
+        for team_id, user_id in (
+            db.query(TeamPlayer.team_id, TeamPlayer.user_id)
+            .filter(TeamPlayer.team_id.in_(team_ids))
+            .all()
+        ):
+            members[team_id].add(user_id)
+    names = _court_label_map(db, t.id)
+    return [_match_out(db, m, names, viewer, members) for m in matches]
+
+
 # ── Matches / Scores ──────────────────────────────────────────
 
 @router.get("/tournaments/{slug_or_id}/matches", response_model=list[MatchOut])
@@ -4050,7 +4090,7 @@ def list_matches(
         .order_by(Match.sort_order)
         .all()
     )
-    return [_match_out(db, m, viewer=user) for m in matches]
+    return _matches_out(db, t, matches, user)
 
 
 @router.patch("/matches/{match_id}/score", response_model=MatchOut)
@@ -5832,7 +5872,7 @@ def player_view(
                         .order_by(status_rank, Match.scheduled_start)
                         .all()
                     )
-                    my_upcoming = [_match_out(db, m, court_names=None, viewer=user) for m in upcoming]
+                    my_upcoming = _matches_out(db, t, upcoming, user)
                     next_match = my_upcoming[0] if my_upcoming else None
                     done = (
                         db.query(Match)
@@ -5847,8 +5887,7 @@ def player_view(
                         .order_by(Match.scheduled_start.desc())
                         .all()
                     )
-                    for m in done:
-                        my_results.append(_match_out(db, m, viewer=user))
+                    my_results = _matches_out(db, t, done, user)
 
     partner_invite_pending = False
     needs_partner = False
@@ -5987,7 +6026,7 @@ def tv_display(
     )
     by_court: dict[int, list] = {}
     unassigned: list = []
-    for m in matches:
+    for m, row in zip(matches, _matches_out(db, t, matches)):
         if m.court_number is None:
             # Only surface active matches without a court - don't clutter with scheduled TBCs
             if m.status in (
@@ -5995,9 +6034,9 @@ def tv_display(
                 MatchStatus.CALLED.value,
                 MatchStatus.AWAITING_CONFIRM.value,
             ):
-                unassigned.append(_match_out(db, m, court_names))
+                unassigned.append(row)
             continue
-        by_court.setdefault(m.court_number, []).append(_match_out(db, m, court_names))
+        by_court.setdefault(m.court_number, []).append(row)
     return {
         "tournament": _tournament_out(db, t, viewer=user),
         "courts": by_court,
@@ -6231,6 +6270,15 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
             .order_by(Tournament.event_date.desc())
             .all()
         )
+    match_counts: dict[UUID, dict[str, int]] = defaultdict(dict)
+    if tournaments:
+        for tournament_id, match_status, n in (
+            db.query(Match.tournament_id, Match.status, func.count(Match.id))
+            .filter(Match.tournament_id.in_([t.id for t in tournaments]))
+            .group_by(Match.tournament_id, Match.status)
+            .all()
+        ):
+            match_counts[tournament_id][match_status] = n
     stats = []
     closed_any = False
     for t in tournaments:
@@ -6263,19 +6311,10 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
             for r in revenue
             if (r.stripe_payment_intent_id or "").strip().lower() != "pay_on_arrival"
         ]
-        live = (
-            db.query(Match)
-            .filter(Match.tournament_id == t.id, Match.status == MatchStatus.LIVE.value)
-            .count()
-        )
-        completed = (
-            db.query(Match)
-            .filter(Match.tournament_id == t.id, Match.status == MatchStatus.COMPLETED.value)
-            .count()
-        )
-        has_fixtures = (
-            db.query(Match.id).filter(Match.tournament_id == t.id).limit(1).first() is not None
-        )
+        by_status = match_counts.get(t.id, {})
+        live = by_status.get(MatchStatus.LIVE.value, 0)
+        completed = by_status.get(MatchStatus.COMPLETED.value, 0)
+        has_fixtures = bool(by_status)
         checked = (
             db.query(Team)
             .join(Registration, Registration.team_id == Team.id)
@@ -6304,6 +6343,8 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
                 ),
                 "live_matches": live,
                 "completed_matches": completed,
+                "total_matches": sum(by_status.values()),
+                "scores_to_confirm": by_status.get(MatchStatus.AWAITING_CONFIRM.value, 0),
                 "has_fixtures": has_fixtures,
                 "checked_in": checked,
                 "is_owner": is_owner,

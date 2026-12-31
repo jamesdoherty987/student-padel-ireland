@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import NavBar from '../components/NavBar'
 import { ShareQr } from '../components/ShareQr'
+import CourtBoard from '../components/CourtBoard'
 import { confirmDialog } from '../components/ConfirmDialog'
 import CreatePrivateEventModal from '../components/CreatePrivateEventModal'
 import CreateTournamentModal from '../components/CreateTournamentModal'
@@ -45,20 +46,15 @@ import {
   formatTime,
   isKnockoutActive,
   knockoutRoundLabel,
-  matchPathLabel,
-  statusBadgeClass,
   statusLabel,
 } from '../utils/format'
 import { mediaUrl } from '../utils/media'
 import { APP_STORE_URL } from '../utils/storeUrls'
-import {
-  isActiveOnCourt,
-  isCourtsideRelevant,
-  sortByScheduledStart,
-} from '../utils/matchTiming'
+import { groupEvents } from '../utils/eventGroups'
+import { isFinishedMatch, planCourts } from '../utils/courtQueue'
+import { sortByScheduledStart } from '../utils/matchTiming'
 import {
   TEAM_GENDER_OPTIONS,
-  TEAM_GENDER_ROW_OPTIONS,
   normalizeTeamGender,
 } from '../utils/teamGender'
 import './ManageEvent.css'
@@ -103,13 +99,6 @@ function defaultOrgPanel(status: string, hasFixtures: boolean): OrgPanel {
   if (status === 'LIVE' || hasFixtures) return 'day-of'
   if (status === 'COMPLETED' || status === 'CANCELLED') return 'day-of'
   return 'registration'
-}
-
-/** Short label for one-tap “X wins” buttons on the desk. */
-function shortTeamLabel(name: string | null | undefined, fallback: string, max = 14) {
-  const n = (name || fallback).trim()
-  if (n.length <= max) return n
-  return `${n.slice(0, Math.max(1, max - 1))}…`
 }
 
 type OrgScoreForm = {
@@ -277,15 +266,6 @@ function resolveCurrentSet(form: {
   return selected
 }
 
-/** Scheduled match whose start time has come. */
-function isDue(m: Match, nowMs: number) {
-  return (
-    m.status === 'SCHEDULED' &&
-    !!m.scheduled_start &&
-    new Date(m.scheduled_start).getTime() <= nowMs
-  )
-}
-
 export default function ManageEventPage() {
   const { user, loading: authLoading } = useAuth()
   const qc = useQueryClient()
@@ -343,14 +323,12 @@ export default function ManageEventPage() {
   const [showSwapTeams, setShowSwapTeams] = useState(false)
   const [swapTeamA, setSwapTeamA] = useState('')
   const [swapTeamB, setSwapTeamB] = useState('')
-  const [matchView, setMatchView] = useState<'list' | 'courts' | 'bracket'>('list')
-  const [courtFilter, setCourtFilter] = useState<string>('all')
-  const [matchFilter, setMatchFilter] = useState<'now' | 'upcoming' | 'active' | 'all' | 'done'>(
-    'active',
-  )
+  const [matchView, setMatchView] = useState<'list' | 'bracket'>('list')
+  const [matchQuery, setMatchQuery] = useState('')
+  const [confirmingAll, setConfirmingAll] = useState(false)
+  const [matchFilter, setMatchFilter] = useState<'active' | 'all' | 'done'>('active')
   const bracketPreferred = useRef(false)
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'paid' | 'owing' | 'withdrawn'>('all')
-  const [entriesCheckInFilter, setEntriesCheckInFilter] = useState<'all' | 'in' | 'out'>('all')
   const [entriesQuery, setEntriesQuery] = useState('')
   const [entriesSort, setEntriesSort] = useState<'newest' | 'oldest' | 'name'>('newest')
   /** Manual open/close for one event. Otherwise open before play, folded once results come in. */
@@ -407,12 +385,12 @@ export default function ManageEventPage() {
   useEffect(() => {
     setShowMoreMenu(false)
     setPaymentFilter('all')
-    setEntriesCheckInFilter('all')
     setEntriesQuery('')
     setEntriesSort('newest')
     setCheckInFilter('out')
     setCheckInQuery('')
-    setMatchFilter('all')
+    setMatchFilter('active')
+    setMatchQuery('')
     setMatchView('list')
     bracketPreferred.current = false
     setSponsorForm({ name: '', website: '', featured: false, logo: null })
@@ -466,11 +444,13 @@ export default function ManageEventPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [scoreMatch, showAddTeam, moveMatch, editTeam, showSwapTeams])
 
-  const tournaments: ManageDashRow[] = data?.tournaments || []
+  const tournaments: ManageDashRow[] = useMemo(() => data?.tournaments || [], [data])
+
+  const groups = useMemo(() => groupEvents(tournaments), [tournaments])
 
   const active = selectedId
     ? tournaments.find((t) => t.tournament.id === selectedId) || null
-    : tournaments.find((t) => t.tournament.status === 'LIVE') || tournaments[0] || null
+    : groups.live[0] || groups.upcoming[0] || groups.past[0] || null
   const tid = active?.tournament.id
   const slug = active?.tournament.slug
 
@@ -1446,26 +1426,6 @@ export default function ManageEventPage() {
     onError: (e: unknown) => showToast(apiErrorMessage(e, 'Could not mark as paid')),
   })
 
-  const teamGenderMut = useMutation({
-    mutationFn: ({ teamId, gender }: { teamId: string; gender: string | null }) =>
-      tournamentApi.updateTeam(tid!, teamId, { gender }),
-    onMutate: async ({ teamId, gender }) => {
-      await qc.cancelQueries({ queryKey: ['org-teams', tid] })
-      const prev = qc.getQueryData<TournamentTeam[]>(['org-teams', tid])
-      qc.setQueryData<TournamentTeam[]>(['org-teams', tid], (old) =>
-        (old || []).map((t) => (t.id === teamId ? { ...t, gender } : t)),
-      )
-      return { prev }
-    },
-    onError: (e: unknown, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(['org-teams', tid], ctx.prev)
-      showToast(apiErrorMessage(e, 'Could not update gender'))
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ['org-teams'] })
-    },
-  })
-
   const withdrawMut = useMutation({
     mutationFn: (teamId: string) => tournamentApi.withdrawTeam(tid!, teamId),
     onSuccess: () => {
@@ -1549,8 +1509,6 @@ export default function ManageEventPage() {
         if (t.withdrawn) return false
         if (paymentFilter !== 'all' && paymentBucket(t) !== paymentFilter) return false
       }
-      if (entriesCheckInFilter === 'in' && !t.checked_in) return false
-      if (entriesCheckInFilter === 'out' && t.checked_in) return false
       if (!needle) return true
       const hay = [t.name, ...(t.player_names || []), t.university_short || '', t.payment_status || '']
         .join(' ')
@@ -1593,7 +1551,7 @@ export default function ManageEventPage() {
       return rank(a) - rank(b)
     })
     return list
-  }, [orgTeams, paymentFilter, entriesCheckInFilter, entriesQuery, entriesSort])
+  }, [orgTeams, paymentFilter, entriesQuery, entriesSort])
 
   const checkInPool = useMemo(
     () => orgTeams.filter((t) => t.payment_status === 'PAID' && !t.withdrawn),
@@ -1746,70 +1704,37 @@ export default function ManageEventPage() {
     prevPendingConfirm.current = n
   }, [dayOps.pendingConfirm, orgPanel])
 
-  /** One card per court for live/called, or SCHEDULED within 15 mins of tip-off. */
-  const courtsideNow = useMemo(() => {
-    type Slot = { courtKey: string; label: string; match: Match; kind: 'live' | 'called' | 'next' }
-    const byCourt = new Map<number, Match[]>()
-    const unassigned: Match[] = []
-    for (const m of matches) {
-      if (!m.team_a_id || !m.team_b_id) continue
-      if (!isCourtsideRelevant(m, nowMs)) continue
-      if (m.court_number == null) {
-        if (isActiveOnCourt(m.status)) unassigned.push(m)
-        continue
+  const matchMinutes =
+    tournamentDetail?.match_duration_minutes ?? active?.tournament.match_duration_minutes ?? 20
+  const courtPlan = useMemo(
+    () => {
+      const plan = planCourts(matches, matchMinutes, nowMs)
+      if (activeFormat === 'MEXICANO' && plan.finishMs) {
+        const made = new Set(matches.map((m) => m.round)).size
+        const toCome = Math.max(0, (tournamentDetail?.social_rounds ?? made) - made)
+        plan.finishMs += toCome * matchMinutes * 60_000
       }
-      const list = byCourt.get(m.court_number) || []
-      list.push(m)
-      byCourt.set(m.court_number, list)
-    }
-    // Same order as TV: live play → called → confirm → imminent scheduled
-    const pick = (list: Match[]): Match | null =>
-      list.find((m) => m.status === 'LIVE') ||
-      list.find((m) => m.status === 'CALLED') ||
-      list.find((m) => m.status === 'AWAITING_CONFIRM') ||
-      list.filter((m) => m.status === 'SCHEDULED').sort(sortByScheduledStart)[0] ||
-      null
+      return plan
+    },
+    [matches, matchMinutes, nowMs, activeFormat, tournamentDetail?.social_rounds],
+  )
 
-    const slots: Slot[] = []
-    for (const num of Array.from(byCourt.keys()).sort((a, b) => a - b)) {
-      const m = pick(byCourt.get(num) || [])
-      if (!m) continue
-      const kind =
-        m.status === 'LIVE'
-          ? 'live'
-          : m.status === 'CALLED' || m.status === 'AWAITING_CONFIRM'
-            ? 'called'
-            : 'next'
-      slots.push({
-        courtKey: `c-${num}`,
-        label: courtLabel(m.court_name, m.court_number),
-        match: m,
-        kind,
-      })
-    }
-    // Whoever is due first comes first, so the next score to collect is on top.
-    slots.sort(
-      (a, b) =>
-        (a.match.scheduled_start || '').localeCompare(b.match.scheduled_start || '') ||
-        (a.match.court_number || 0) - (b.match.court_number || 0),
-    )
-    for (const m of unassigned) {
-      slots.push({
-        courtKey: `u-${m.id}`,
-        label: 'Needs court',
-        match: m,
-        kind: m.status === 'LIVE' ? 'live' : 'called',
-      })
-    }
-    return slots
-  }, [matches, nowMs])
-
-  const courtsideTitle = useMemo(() => {
-    if (courtsideNow.some((s) => s.kind === 'live' || s.kind === 'called')) return 'On court'
-    if (courtsideNow.some((s) => isDue(s.match, nowMs))) return 'On court'
-    if (courtsideNow.length > 0) return 'Up next'
-    return 'Courts'
-  }, [courtsideNow, nowMs])
+  // Mexicano rounds are added one by one, so count the ones still to come
+  const plannedMatches = useMemo(() => {
+    const real = matches.filter((m) => m.status !== 'CANCELLED').length
+    if (activeFormat !== 'MEXICANO') return real
+    const made = new Set(matches.map((m) => m.round)).size
+    const rounds = Math.max(made, tournamentDetail?.social_rounds ?? made)
+    return made ? Math.round((real / made) * rounds) : real
+  }, [matches, activeFormat, tournamentDetail?.social_rounds])
+  const lunchWindow = useMemo(() => {
+    const t = tournamentDetail
+    if (!t?.lunch_break_start || !t.lunch_break_minutes) return null
+    const startMs = new Date(`${t.event_date.slice(0, 10)}T${t.lunch_break_start}`).getTime()
+    return Number.isNaN(startMs)
+      ? null
+      : { startMs, endMs: startMs + t.lunch_break_minutes * 60_000 }
+  }, [tournamentDetail])
 
   const paymentLabel = (team: TournamentTeam) => {
     if (team.payment_via === 'pay_on_arrival') return 'Not paid · venue'
@@ -1978,47 +1903,27 @@ export default function ManageEventPage() {
   const courtNumbers = useMemo(() => courtColumns.map((c) => c.number), [courtColumns])
 
   const filteredMatches = useMemo(() => {
-    const stageRank = (stage: string) =>
-      stage === 'KNOCKOUT'
-        ? 0
-        : stage === 'PLATE'
-          ? 1
-          : stage === 'GROUP'
-            ? 2
-            : stage === 'SOCIAL'
-              ? 2
-              : 3
-    const sorted = [...matches].sort((a, b) => {
-      const sr = stageRank(a.stage) - stageRank(b.stage)
-      if (sr !== 0) return sr
-      return sortByScheduledStart(a, b)
+    const q = matchQuery.trim().toLowerCase()
+    const rows = matches.filter((m) => {
+      const done = isFinishedMatch(m)
+      if (matchFilter === 'done' && !done) return false
+      // Empty semi-final and final slots only clutter the list until someone is in them
+      if (matchFilter === 'active' && (done || !m.team_a_id || !m.team_b_id)) return false
+      if (!q) return true
+      return [
+        m.team_a_name,
+        m.team_b_name,
+        courtLabel(m.court_name, m.court_number),
+        knockoutRoundLabel(m.round, m.stage),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
     })
-    const bothTeams = (m: Match) => !!(m.team_a_id && m.team_b_id)
-    return sorted.filter((m) => {
-      if (courtFilter !== 'all' && String(m.court_number) !== courtFilter) return false
-      if (matchFilter === 'now') {
-        if (!bothTeams(m)) return false
-        return isCourtsideRelevant(m, nowMs)
-      }
-      if (matchFilter === 'upcoming') {
-        return m.status === 'SCHEDULED' && bothTeams(m)
-      }
-      if (matchFilter === 'active') {
-        // Playable open matches only — hide empty SF/Final slots until seeded
-        return (
-          bothTeams(m) &&
-          (m.status === 'SCHEDULED' ||
-            m.status === 'CALLED' ||
-            m.status === 'LIVE' ||
-            m.status === 'AWAITING_CONFIRM')
-        )
-      }
-      if (matchFilter === 'done') {
-        return m.status === 'COMPLETED' || m.status === 'WALKOVER' || m.status === 'CANCELLED'
-      }
-      return true
-    })
-  }, [matches, courtFilter, matchFilter, nowMs])
+    rows.sort(sortByScheduledStart)
+    // The result you want to correct is nearly always the last one entered
+    return matchFilter === 'done' ? rows.reverse() : rows
+  }, [matches, matchQuery, matchFilter])
 
   const hasKnockoutMatches = matches.some((m) => m.stage === 'KNOCKOUT' || m.stage === 'PLATE')
   const championshipMatches = matches.filter((m) => m.stage === 'KNOCKOUT')
@@ -2151,59 +2056,22 @@ export default function ManageEventPage() {
     })
   }
 
-  /** Open score sheet for any match that has both teams. */
-  const scoreMatchQuick = (m: Match) => {
-    openScore(m)
-  }
-
-  /**
-   * Desk-runner shortcut: mark a winner with whatever scores already exist
-   * (or 0–0). Bracket / standings advance the same as a full score save.
-   */
-  const declareWinner = (m: Match, winnerId: string) => {
-    if (!m.team_a_id || !m.team_b_id || !winnerId) return
-    if (winnerId !== m.team_a_id && winnerId !== m.team_b_id) return
-    const winnerName =
-      winnerId === m.team_a_id ? m.team_a_name || 'Team A' : m.team_b_name || 'Team B'
-    const score = m.score
-    const form = {
-      set1_a: score?.set1_a ?? 0,
-      set1_b: score?.set1_b ?? 0,
-      set2_a: score?.set2_a ?? 0,
-      set2_b: score?.set2_b ?? 0,
-      set3_a: score?.set3_a ?? 0,
-      set3_b: score?.set3_b ?? 0,
-      current_set: score?.current_set ?? 1,
-      status: 'COMPLETED' as string,
+  const confirmPayload = (m: Match, winnerId: string) => ({
+    match: m,
+    form: {
+      set1_a: m.score?.set1_a ?? 0,
+      set1_b: m.score?.set1_b ?? 0,
+      set2_a: m.score?.set2_a ?? 0,
+      set2_b: m.score?.set2_b ?? 0,
+      set3_a: m.score?.set3_a ?? 0,
+      set3_b: m.score?.set3_b ?? 0,
+      current_set: m.score?.current_set ?? 1,
+      status: 'COMPLETED',
       winner_id: winnerId,
-      force: !!m.ratings_applied,
-    }
-    const correcting =
-      m.status === 'COMPLETED' || m.status === 'WALKOVER' || !!m.ratings_applied
-    if (correcting) {
-      void confirmDialog({
-        title: `Mark ${winnerName} as winner?`,
-        message: m.ratings_applied
-          ? 'Standings and the bracket will update. Ireland ratings already applied stay as first recorded.'
-          : 'This replaces the saved result and advances the winner as usual.',
-        confirmLabel: `${shortTeamLabel(winnerName, 'Winner')} wins`,
-      }).then((ok) => {
-        if (ok) {
-          scoreMut.mutate({
-            match: m,
-            form,
-            toastOk: `${winnerName} wins — next round updated`,
-          })
-        }
-      })
-      return
-    }
-    scoreMut.mutate({
-      match: m,
-      form,
-      toastOk: `${winnerName} wins — next round updated`,
-    })
-  }
+      force: false,
+    },
+    toastOk: 'Score confirmed',
+  })
 
   /** One-tap: finalise a player-submitted score waiting on the other team. */
   const confirmPendingScore = (m: Match) => {
@@ -2235,22 +2103,26 @@ export default function ManageEventPage() {
       openScore(m)
       return
     }
-    scoreMut.mutate({
-      match: m,
-      form: {
-        set1_a: score?.set1_a ?? 0,
-        set1_b: score?.set1_b ?? 0,
-        set2_a: score?.set2_a ?? 0,
-        set2_b: score?.set2_b ?? 0,
-        set3_a: score?.set3_a ?? 0,
-        set3_b: score?.set3_b ?? 0,
-        current_set: score?.current_set ?? 1,
-        status: 'COMPLETED',
-        winner_id,
-        force: false,
-      },
-      toastOk: 'Score confirmed',
-    })
+    scoreMut.mutate(confirmPayload(m, winner_id))
+  }
+
+  /** One at a time: each result can fill a seat the next one depends on. */
+  const confirmAllScores = async () => {
+    setConfirmingAll(true)
+    let left = 0
+    for (const m of dayOps.pendingMatches) {
+      if (!m.winner_id) {
+        left += 1
+        continue
+      }
+      try {
+        await scoreMut.mutateAsync(confirmPayload(m, m.winner_id))
+      } catch {
+        left += 1 // scoreMut has already said why
+      }
+    }
+    setConfirmingAll(false)
+    if (left) showToast(`${left} still need${left === 1 ? 's' : ''} a look`)
   }
 
   const renderBulkEmailSection = (idPrefix: string) => (
@@ -2328,157 +2200,72 @@ export default function ManageEventPage() {
     </details>
   )
 
-  const renderMatchActions = (m: Match, compact = false) => {
-    const canScore = !!(m.team_a_id && m.team_b_id)
-    const savingThis = scoreMut.isPending && scoreMut.variables?.match.id === m.id
-    const movingThis = moveMut.isPending && moveMut.variables?.matchId === m.id
-    const busyThis = savingThis || movingThis
-    if (!canScore) {
+  /** Taking an entry out of the event, or null when it has to stay in. */
+  const entryRemoval = (team: TournamentTeam): (() => void) | null => {
+    if (!active) return null
+    const { status, refunds_on_withdrawal } = active.tournament
+    const paid = team.payment_status === 'PAID'
+    if (paid && (status === 'LIVE' || status === 'COMPLETED')) return null
+    const feeNote =
+      active.tournament.entry_fee_cents === 0
+        ? ''
+        : team.payment_via === 'pay_on_arrival'
+          ? ' They haven’t paid online, so this just frees the spot.'
+          : refunds_on_withdrawal === false
+            ? ' Refunds are off for this event. Players are told it’s too close for a refund.'
+            : ' Entry fees are not refunded automatically.'
+    return () => {
+      void confirmDialog({
+        title: `Remove ${team.name}?`,
+        message: paid
+          ? `They lose their place in this event.${
+              fixturesExist ? ' Redraw afterwards so the fixtures stay correct.' : ''
+            }${feeNote}`
+          : 'This entry was never paid for.',
+        confirmLabel: 'Remove',
+        danger: true,
+      }).then((ok) => {
+        if (!ok) return
+        setEditTeam(null)
+        withdrawMut.mutate(team.id)
+      })
+    }
+  }
+
+  const matchSavingId = scoreMut.isPending ? scoreMut.variables?.match.id : null
+  const matchMovingId = moveMut.isPending ? moveMut.variables?.matchId : null
+
+  /** The whole row opens the match; the button only names what a tap will do. */
+  const renderMatchAction = (m: Match) => {
+    if (matchSavingId === m.id || matchMovingId === m.id) {
       return (
-        <div className={`org-match-actions${compact ? ' is-compact' : ''}${busyThis ? ' is-saving' : ''}`}>
-          <span className="badge badge-draft">Waiting</span>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            title="Change court or time"
-            disabled={busyThis}
-            onClick={(e) => {
-              e.stopPropagation()
-              openMove(m)
-            }}
-          >
-            {movingThis ? 'Updating…' : 'Move'}
-          </button>
-        </div>
+        <span className="org-saving-chip" role="status">
+          Saving…
+        </span>
       )
     }
-    const locked = !!m.ratings_applied
-    const done = m.status === 'COMPLETED' || m.status === 'WALKOVER' || m.status === 'CANCELLED'
-    const pending = m.status === 'AWAITING_CONFIRM'
-    return (
-      <div
-        className={`org-match-actions${compact ? ' is-compact' : ''}${busyThis ? ' is-saving' : ''}`}
-        aria-busy={busyThis || undefined}
-      >
-        {!compact && (
-          <span className={`badge ${statusBadgeClass(m.status)}`}>
-            {savingThis
-              ? 'Saving…'
-              : m.status === 'AWAITING_CONFIRM'
-                ? 'Player score'
-                : m.status === 'CALLED'
-                  ? 'Queued'
-                  : m.status.replace(/_/g, ' ')}
-          </span>
-        )}
-        {savingThis ? (
-          <span className="org-saving-chip" role="status">
-            Saving…
-          </span>
-        ) : null}
-        {!done && !pending && !savingThis && m.stage !== 'SOCIAL' && !compact && (
-          <div className="org-quick-wins" role="group" aria-label="Declare winner">
-            <button
-              type="button"
-              className="btn btn-dark btn-sm org-quick-win"
-              disabled={busyThis}
-              title={`${m.team_a_name || 'Team A'} wins`}
-              onClick={(e) => {
-                e.stopPropagation()
-                declareWinner(m, m.team_a_id!)
-              }}
-            >
-              <span className="org-quick-win-text">
-                {shortTeamLabel(m.team_a_name, 'A', compact ? 10 : 14)}
-              </span>
-              <span className="org-quick-win-suffix">wins</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-dark btn-sm org-quick-win"
-              disabled={busyThis}
-              title={`${m.team_b_name || 'Team B'} wins`}
-              onClick={(e) => {
-                e.stopPropagation()
-                declareWinner(m, m.team_b_id!)
-              }}
-            >
-              <span className="org-quick-win-text">
-                {shortTeamLabel(m.team_b_name, 'B', compact ? 10 : 14)}
-              </span>
-              <span className="org-quick-win-suffix">wins</span>
-            </button>
-          </div>
-        )}
-        {!done && !savingThis && (
-          <button
-            type="button"
-            className="btn btn-sm btn-primary org-action-btn org-score-btn"
-            onClick={(e) => {
-              e.stopPropagation()
-              if (pending) confirmPendingScore(m)
-              else scoreMatchQuick(m)
-            }}
-            title={pending ? 'Confirm the player-submitted score' : 'Add or edit score'}
-            disabled={busyThis}
-          >
-            {pending ? 'Confirm' : 'Enter score'}
-          </button>
-        )}
-        {pending && !compact && !savingThis && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm org-action-btn"
-            disabled={busyThis}
-            onClick={(e) => {
-              e.stopPropagation()
-              openScore(m)
-            }}
-            title="Change before confirming"
-          >
-            Edit
-          </button>
-        )}
-        {done && !savingThis && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm org-action-btn"
-            title={locked ? 'Correct result' : 'Edit score'}
-            onClick={(e) => {
-              e.stopPropagation()
-              openScore(m)
-            }}
-          >
-            {locked ? 'Fix' : 'Edit'}
-          </button>
-        )}
+    if (!m.team_a_id || !m.team_b_id) {
+      return (
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => openMove(m)}>
+          Move
+        </button>
+      )
+    }
+    if (m.status === 'AWAITING_CONFIRM') {
+      return (
         <button
           type="button"
-          className="btn btn-ghost btn-sm org-action-btn"
-          title="Change court or time"
-          disabled={busyThis}
-          onClick={(e) => {
-            e.stopPropagation()
-            openMove(m)
-          }}
+          className="btn btn-primary btn-sm"
+          onClick={() => confirmPendingScore(m)}
         >
-          {movingThis ? 'Updating…' : 'Move'}
+          Confirm
         </button>
-        {!compact && !done && !pending && !savingThis && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm org-action-btn"
-            disabled={busyThis}
-            title="Email players that their match is ready"
-            onClick={(e) => {
-              e.stopPropagation()
-              moveMut.mutate({ matchId: m.id, data: { notify_only: true } })
-            }}
-          >
-            Notify
-          </button>
-        )}
-      </div>
+      )
+    }
+    return (
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => openScore(m)}>
+        {isFinishedMatch(m) ? 'Fix' : 'Score'}
+      </button>
     )
   }
 
@@ -2610,8 +2397,6 @@ export default function ManageEventPage() {
           ? 'Emailing players…'
           : 'Updating match…'
         : ''
-  const matchSavingId = scoreMut.isPending ? scoreMut.variables?.match.id : null
-  const matchMovingId = moveMut.isPending ? moveMut.variables?.matchId : null
 
   if (authLoading) {
     return (
@@ -2652,44 +2437,9 @@ export default function ManageEventPage() {
       <NavBar />
       {toast && <div className="org-toast">{toast}</div>}
       <div className="org-shell">
-        <aside className="org-nav" aria-label={isAdmin ? 'All events' : 'My events'}>
-          <p className="org-nav-label">{isAdmin ? 'All events' : 'My events'}</p>
-          {tournaments.map((t) => (
-            <button
-              key={t.tournament.id}
-              type="button"
-              className={`org-nav-item ${active?.tournament.id === t.tournament.id ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedId(t.tournament.id)
-                setSearchParams({ t: t.tournament.id }, { replace: true })
-              }}
-            >
-              <span className="org-nav-item-name">{t.tournament.name}</span>
-              <span className="org-nav-item-meta">
-                {statusLabel(t.tournament.status)}
-                {t.tournament.is_official ? ' · Official' : ' · Private'}
-              </span>
-            </button>
-          ))}
-          <button
-            className="btn btn-ghost btn-block"
-            type="button"
-            onClick={() => setShowCreate(true)}
-          >
-            {isAdmin ? '+ New tournament' : '+ New event'}
-          </button>
-          <div className="org-aside-note">
-            <strong>Run your event</strong>
-            <p>People → invite. Day → score. Settings → edit format, times, co-hosts.</p>
-          </div>
-        </aside>
-
         <main className="org-main">
           {tournaments.length > 0 && (
             <div className="org-event-picker">
-              <label className="org-event-picker-label" htmlFor="org-event-select">
-                {tournaments.length === 1 ? 'Your event' : 'Switch event'}
-              </label>
               <div className="org-event-picker-row">
                 <select
                   id="org-event-select"
@@ -2703,13 +2453,24 @@ export default function ManageEventPage() {
                   }}
                   aria-label="Choose which event to manage"
                 >
-                  {tournaments.map((t) => (
-                    <option key={t.tournament.id} value={t.tournament.id}>
-                      {t.tournament.name}
-                      {t.tournament.is_official ? '' : ' · Private'}
-                      {` · ${statusLabel(t.tournament.status)}`}
-                    </option>
-                  ))}
+                  {(
+                    [
+                      ['On now', groups.live],
+                      ['Coming up', groups.upcoming],
+                      ['Past', groups.past],
+                    ] as const
+                  ).map(([label, rows]) =>
+                    rows.length > 0 ? (
+                      <optgroup key={label} label={label}>
+                        {rows.map(({ tournament: t }) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                            {` · ${formatDate(t.event_date, { day: 'numeric', month: 'short' })}`}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null,
+                  )}
                 </select>
                 <button
                   type="button"
@@ -2721,9 +2482,6 @@ export default function ManageEventPage() {
                   <span>New</span>
                 </button>
               </div>
-              {tournaments.length > 1 ? (
-                <p className="org-event-picker-hint">Tap the menu to manage a different event</p>
-              ) : null}
             </div>
           )}
           {isLoading && (
@@ -2770,17 +2528,13 @@ export default function ManageEventPage() {
                       {active.paid_registrations}/{active.tournament.max_teams}
                     </strong>{' '}
                     in
-                    {' · '}
-                    <strong>
-                      {checkInPool.length > 0
-                        ? `${checkedInCount}/${checkInPool.length}`
-                        : `${active.checked_in}/${active.teams}`}
-                    </strong>{' '}
-                    checked in
-                    {fixturesExist || active.live_matches > 0 ? (
+                    {fixturesExist && dayOps.done === 0 && checkInPool.length > 0 ? (
                       <>
                         {' · '}
-                        <strong>{active.live_matches}</strong> live
+                        <strong>
+                          {checkedInCount}/{checkInPool.length}
+                        </strong>{' '}
+                        checked in
                       </>
                     ) : null}
                     {active.revenue_cents > 0 ? (
@@ -2801,7 +2555,7 @@ export default function ManageEventPage() {
                       to={`/t/${active.tournament.slug}/live`}
                       className="btn btn-ghost org-header-play"
                     >
-                      {hostAlsoPlaying ? 'My match' : 'Live'}
+                      {hostAlsoPlaying ? 'My match' : 'Player view'}
                     </Link>
                   ) : null}
                   {active.tournament.status === 'DRAFT' ? (
@@ -2905,7 +2659,9 @@ export default function ManageEventPage() {
                 ))}
               </div>
 
-              {orgPanel !== 'settings' && active.tournament.status !== 'CANCELLED' ? (
+              {orgPanel !== 'settings' &&
+              active.tournament.status !== 'CANCELLED' &&
+              !(canMarkDone && dayOps.open > 0) ? (
                 <div className="org-guide" role="status">
                   {active.tournament.status === 'DRAFT' ? (
                     <p>
@@ -2935,16 +2691,7 @@ export default function ManageEventPage() {
                     </p>
                   ) : canMarkDone ? (
                     <p>
-                      {dayOps.open > 0 ? (
-                        <>
-                          <strong>Next:</strong> Enter scores as matches finish. {dayOps.open} ready to
-                          play.
-                        </>
-                      ) : (
-                        <>
-                          <strong>Next:</strong> When play is done, tap Finish.
-                        </>
-                      )}
+                      <strong>All played.</strong> Tap Finish to close the event.
                     </p>
                   ) : null}
                 </div>
@@ -2954,7 +2701,7 @@ export default function ManageEventPage() {
               <>
               <section className="org-section org-invite-card">
                 <div className="org-section-head">
-                  <h2>Invite friends</h2>
+                  <h2>Invite players</h2>
                   <div className="org-invite-head-actions">
                     {tournamentDetail ? (
                       <button
@@ -3679,26 +3426,6 @@ export default function ManageEventPage() {
                         </select>
                       </label>
                       <label className="org-entries-filter">
-                        <span className="visually-hidden">Check-in</span>
-                        <select
-                          className="form-select"
-                          value={entriesCheckInFilter}
-                          onChange={(e) =>
-                            setEntriesCheckInFilter(e.target.value as 'all' | 'in' | 'out')
-                          }
-                          aria-label="Filter by check-in"
-                        >
-                          <option value="all">Any check-in</option>
-                          <option value="in">
-                            Checked in (
-                            {orgTeams.filter((t) => !t.withdrawn && t.checked_in).length})
-                          </option>
-                          <option value="out">
-                            Not in ({orgTeams.filter((t) => !t.withdrawn && !t.checked_in).length})
-                          </option>
-                        </select>
-                      </label>
-                      <label className="org-entries-filter">
                         <span className="visually-hidden">Sort</span>
                         <select
                           className="form-select"
@@ -3734,27 +3461,16 @@ export default function ManageEventPage() {
                           </>
                         )}
                       </p>
-                    ) : (
-                      <p className="org-pay-hint">Everyone here is paid up.</p>
-                    )}
+                    ) : null}
                   </div>
                 )}
 
-                <p className="muted org-entries-edit-hint">
-                  Tap a team to edit names, emails, or add a missing partner.
-                </p>
                 <div className="org-table">
                   {filteredTeams.map((team) => {
                     const owing = !team.withdrawn && paymentBucket(team) === 'owing'
                     const canCollect = !team.withdrawn && team.payment_via === 'pay_on_arrival'
                     const signedUp = formatDateTime(team.created_at)
                     const leftAt = team.withdrawn_at ? formatDateTime(team.withdrawn_at) : null
-                    const unpaidEntry =
-                      !team.withdrawn &&
-                      (team.payment_status === 'PENDING' ||
-                        team.payment_status === 'CANCELLED' ||
-                        team.payment_status === 'FAILED' ||
-                        team.payment_status === 'REFUNDED')
                     return (
                       <div
                         key={team.id}
@@ -3802,9 +3518,11 @@ export default function ManageEventPage() {
                           {!team.withdrawn && team.needs_partner && (
                             <span className="badge badge-warn">Needs partner</span>
                           )}
-                          {!team.withdrawn && (
+                          {/* In a free event “Free” on every row says nothing */}
+                          {!team.withdrawn &&
+                          !(active.tournament.entry_fee_cents === 0 && paymentBucket(team) === 'paid') ? (
                             <span className={paymentBadgeClass(team)}>{paymentLabel(team)}</span>
-                          )}
+                          ) : null}
                           {!!team.custom_answers?.length && (
                             <ul className="org-custom-answers">
                               {team.custom_answers.map((a, i) => {
@@ -3865,41 +3583,6 @@ export default function ManageEventPage() {
                             </span>
                           ) : (
                             <>
-                              <label
-                                className={`org-gender-select-wrap${
-                                  normalizeTeamGender(team.gender) ? ' is-set' : ''
-                                }`}
-                                onClick={(e) => e.stopPropagation()}
-                                onMouseDown={(e) => e.stopPropagation()}
-                              >
-                                <select
-                                  className="form-select org-gender-select"
-                                  value={normalizeTeamGender(team.gender)}
-                                  disabled={teamGenderMut.isPending}
-                                  aria-label={`Gender for ${team.name}`}
-                                  title="Gender for group draw"
-                                  onChange={(e) => {
-                                    const v = e.target.value
-                                    teamGenderMut.mutate({
-                                      teamId: team.id,
-                                      gender: v === 'M' || v === 'F' || v === 'X' ? v : null,
-                                    })
-                                  }}
-                                >
-                                  {TEAM_GENDER_ROW_OPTIONS.map((opt) => (
-                                    <option key={opt.label} value={opt.value}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => setEditTeam(team)}
-                              >
-                                Edit
-                              </button>
                               {canCollect && (
                                 <button
                                   type="button"
@@ -3919,55 +3602,7 @@ export default function ManageEventPage() {
                                 </button>
                               )}
                               {team.checked_in ? <span className="checked">✓ Checked in</span> : null}
-                              {unpaidEntry && (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  disabled={withdrawMut.isPending}
-                                  onClick={() => {
-                                    void confirmDialog({
-                                      title: 'Remove entry?',
-                                      message: `Remove unpaid entry ${team.name}?`,
-                                      confirmLabel: 'Remove',
-                                      danger: true,
-                                    }).then((ok) => {
-                                      if (ok) withdrawMut.mutate(team.id)
-                                    })
-                                  }}
-                                >
-                                  Remove
-                                </button>
-                              )}
-                              {team.payment_status === 'PAID' &&
-                                active.tournament.status !== 'LIVE' &&
-                                active.tournament.status !== 'COMPLETED' && (
-                                  <button
-                                    type="button"
-                                    className="btn btn-ghost btn-sm"
-                                    disabled={withdrawMut.isPending}
-                                    onClick={() => {
-                                      const base = fixturesExist
-                                        ? `Withdraw ${team.name}? Regenerate the draw afterwards so fixtures stay correct.`
-                                        : `Withdraw ${team.name}?`
-                                      const feeNote =
-                                        team.payment_via === 'pay_on_arrival'
-                                          ? ' They haven’t paid online - this just frees the spot.'
-                                          : active.tournament.refunds_on_withdrawal === false
-                                            ? ' Refunds are off for this event - players are told it’s too close for a refund.'
-                                            : ' Entry fees are not refunded automatically.'
-                                      void confirmDialog({
-                                        title: isSingles ? 'Withdraw player?' : 'Withdraw team?',
-                                        message: `${base}${feeNote}`,
-                                        confirmLabel: 'Withdraw',
-                                        danger: true,
-                                      }).then((ok) => {
-                                        if (ok) withdrawMut.mutate(team.id)
-                                      })
-                                    }}
-                                  >
-                                    Withdraw
-                                  </button>
-                                )}
+                              <i className="fas fa-chevron-right org-entry-chevron" aria-hidden />
                             </>
                           )}
                         </div>
@@ -3983,7 +3618,7 @@ export default function ManageEventPage() {
                   )}
                   {orgTeams.length > 0 && filteredTeams.length === 0 && (
                     <p className="muted">
-                      {entriesQuery.trim() || entriesCheckInFilter !== 'all'
+                      {entriesQuery.trim()
                         ? 'No entries match these filters.'
                         : paymentFilter === 'paid'
                           ? 'Nobody marked paid yet.'
@@ -4089,26 +3724,8 @@ export default function ManageEventPage() {
                 </div>
               ) : null}
 
-              {matches.length > 0 && (
-                <section className="org-section org-pulse" aria-label="Day progress">
-                  <div className="org-pulse-row">
-                    <span>
-                      <strong>{dayOps.done}</strong> done
-                    </span>
-                    <span>
-                      <strong>{dayOps.open}</strong> open
-                    </span>
-                    {dayOps.pendingConfirm > 0 ? (
-                      <span className="org-pulse-warn">
-                        <strong>{dayOps.pendingConfirm}</strong> player score
-                        {dayOps.pendingConfirm === 1 ? '' : 's'}
-                      </span>
-                    ) : null}
-                    {dayOps.allClear ? (
-                      <span className="org-pulse-ok">All clear</span>
-                    ) : null}
-                  </div>
-                  {dayOps.attention.length > 0 && (
+              {dayOps.attention.length > 0 && (
+                <section className="org-section org-pulse" aria-label="Needs attention">
                     <ul className="org-attention">
                       {dayOps.attention.map((item) => (
                         <li key={item.id}>
@@ -4152,7 +3769,6 @@ export default function ManageEventPage() {
                         </li>
                       ))}
                     </ul>
-                  )}
                 </section>
               )}
 
@@ -4160,10 +3776,19 @@ export default function ManageEventPage() {
                 <section className="org-section org-player-scores" aria-label="Player submitted scores">
                   <div className="org-section-head">
                     <h2>Player scores</h2>
-                    <span className="org-player-scores-badge">{dayOps.pendingMatches.length}</span>
+                    {dayOps.pendingMatches.length > 1 ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={confirmingAll}
+                        onClick={() => void confirmAllScores()}
+                      >
+                        {confirmingAll ? 'Confirming…' : `Confirm all ${dayOps.pendingMatches.length}`}
+                      </button>
+                    ) : null}
                   </div>
                   <p className="muted org-section-lead" style={{ marginTop: 0 }}>
-                    Players logged these — confirm to lock them in, or edit first.
+                    Players entered these. Confirm them, or edit first.
                   </p>
                   <ul className="org-player-score-list">
                     {dayOps.pendingMatches.map((m) => {
@@ -4217,91 +3842,24 @@ export default function ManageEventPage() {
 
               {dayOps.done === 0 ? checkInSection : null}
 
-              {courtsideNow.length > 0 && (
-                <section className="org-section org-now-board">
-                  <div className="org-section-head">
-                    <h2>{courtsideTitle}</h2>
-                    <span className="muted">{courtsideNow.length}</span>
-                  </div>
-                  <div className="org-now-grid">
-                    {courtsideNow.map((slot) => {
-                      const m = slot.match
-                      const canTapScore = !!(m.team_a_id && m.team_b_id)
-                      return (
-                        <div
-                          key={slot.courtKey}
-                          className={`org-now-card ${
-                            m.status === 'AWAITING_CONFIRM'
-                              ? 'is-attention'
-                              : slot.kind === 'live'
-                                ? 'is-live'
-                                : slot.kind === 'called'
-                                  ? 'is-called'
-                                  : ''
-                          }${canTapScore ? ' is-tap' : ''}${
-                            matchSavingId === m.id || matchMovingId === m.id ? ' is-saving' : ''
-                          }`}
-                          role={canTapScore ? 'button' : undefined}
-                          tabIndex={canTapScore ? 0 : undefined}
-                          onClick={
-                            canTapScore
-                              ? (e) => {
-                                  if ((e.target as HTMLElement).closest('button')) return
-                                  scoreMatchQuick(m)
-                                }
-                              : undefined
-                          }
-                          onKeyDown={
-                            canTapScore
-                              ? (e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault()
-                                    scoreMatchQuick(m)
-                                  }
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="org-now-top">
-                            <strong>{slot.label}</strong>
-                            <span className="org-now-kicker">
-                              {m.status === 'AWAITING_CONFIRM'
-                                ? 'Player score'
-                                : slot.kind === 'live'
-                                  ? 'Live'
-                                  : slot.kind === 'called'
-                                    ? 'Go now'
-                                    : isDue(m, nowMs)
-                                      ? 'Now'
-                                      : 'Next'}
-                            </span>
-                          </div>
-                          <p className="org-now-round">{knockoutRoundLabel(m.round, m.stage)}</p>
-                          <p className="org-now-vs">
-                            {m.team_a_name || m.team_a_placeholder || 'TBD'} vs{' '}
-                            {m.team_b_name || m.team_b_placeholder || 'TBD'}
-                          </p>
-                          {m.score && (m.score.set1_a || m.score.set1_b) ? (
-                            <span className="org-now-meta">{formatMatchScore(m.score)}</span>
-                          ) : null}
-                          {m.scheduled_start && slot.kind === 'next' ? (
-                            <span className="org-now-meta">{formatTime(m.scheduled_start)}</span>
-                          ) : null}
-                          {renderMatchActions(m, true)}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              )}
+              {courtPlan.finishMs && active.tournament.status !== 'COMPLETED' ? (
+                <CourtBoard
+                  courts={courtColumns}
+                  plan={courtPlan}
+                  nowMs={nowMs}
+                  durationMin={matchMinutes}
+                  done={dayOps.done}
+                  total={plannedMatches}
+                  busyMatchId={matchSavingId || matchMovingId}
+                  lunch={lunchWindow}
+                  onOpen={(m) => (m.team_a_id && m.team_b_id ? openScore(m) : openMove(m))}
+                  onUpdateTimes={() => setShowEditTimes(true)}
+                />
+              ) : null}
 
               <section id="org-score-desk" className="org-section org-score-desk">
                 <div className="org-section-head">
-                  <h2>
-                    {hasKnockoutMatches && isKnockoutActive(matches)
-                      ? 'Knockout'
-                      : 'Score & winners'}
-                  </h2>
+                  <h2>All matches</h2>
                   <div className="org-section-actions">
                     {fixturesExist && swappableBracketTeams.length >= 2 ? (
                       <button
@@ -4316,77 +3874,57 @@ export default function ManageEventPage() {
                         Swap teams
                       </button>
                     ) : null}
-                    {fixturesExist && active.tournament.status !== 'COMPLETED' ? (
+                    {dayOps.open > 0 && active.tournament.status !== 'COMPLETED' ? (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
                         onClick={() => setShowEditTimes(true)}
                       >
-                        Fill courts &amp; times
+                        Courts &amp; times
                       </button>
                     ) : null}
                   </div>
                 </div>
                 {matches.length > 0 && (
                   <div className="org-match-filters">
-                    <div className="org-view-toggle" role="group" aria-label="Match view">
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${matchView === 'list' ? 'btn-dark' : 'btn-ghost'}`}
-                        onClick={() => setMatchView('list')}
-                      >
-                        List
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${matchView === 'courts' ? 'btn-dark' : 'btn-ghost'}`}
-                        onClick={() => setMatchView('courts')}
-                      >
-                        Courts
-                      </button>
-                      {hasKnockoutMatches && (
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${matchView === 'bracket' ? 'btn-dark' : 'btn-ghost'}`}
-                          onClick={() => setMatchView('bracket')}
-                        >
-                          Draw
-                        </button>
-                      )}
+                    <div className="section-tabs org-match-tabs" role="group" aria-label="Show">
+                      {(
+                        [
+                          ['active', `To play ${dayOps.open}`],
+                          ['done', `Played ${dayOps.done}`],
+                          ['all', 'All'],
+                          ...(hasKnockoutMatches ? ([['bracket', 'Draw']] as const) : []),
+                        ] as const
+                      ).map(([id, label]) => {
+                        const on = id === 'bracket' ? matchView === id : matchView === 'list' && matchFilter === id
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            aria-pressed={on}
+                            className={`section-tab${on ? ' is-active' : ''}`}
+                            onClick={() => {
+                              if (id === 'bracket') return setMatchView('bracket')
+                              setMatchView('list')
+                              setMatchFilter(id)
+                            }}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
                     </div>
-                    {matchView !== 'bracket' && (
-                      <select
-                        className="form-select"
-                        value={matchFilter}
-                        onChange={(e) =>
-                          setMatchFilter(
-                            e.target.value as 'now' | 'upcoming' | 'active' | 'all' | 'done',
-                          )
-                        }
-                        aria-label="Filter matches"
-                      >
-                        <option value="active">Open</option>
-                        <option value="now">Now</option>
-                        <option value="upcoming">Next</option>
-                        <option value="done">Done</option>
-                        <option value="all">All</option>
-                      </select>
-                    )}
-                    {matchView === 'list' && (
-                      <select
-                        className="form-select"
-                        value={courtFilter}
-                        onChange={(e) => setCourtFilter(e.target.value)}
-                        aria-label="Filter by court"
-                      >
-                        <option value="all">All courts</option>
-                        {courtColumns.map((c) => (
-                          <option key={c.number} value={String(c.number)}>
-                            {c.name || `Court ${c.number}`}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    {matchView === 'list' ? (
+                      <input
+                        type="search"
+                        className="form-input"
+                        placeholder={isSingles ? 'Find a player or court' : 'Find a team or court'}
+                        value={matchQuery}
+                        onChange={(e) => setMatchQuery(e.target.value)}
+                        aria-label="Find a match"
+                        enterKeyHint="search"
+                      />
+                    ) : null}
                   </div>
                 )}
                 {matchView === 'bracket' && hasKnockoutMatches && (
@@ -4399,7 +3937,7 @@ export default function ManageEventPage() {
                         <TournamentBracket
                           matches={championshipMatches}
                           stage="KNOCKOUT"
-                          onScoreMatch={scoreMatchQuick}
+                          onScoreMatch={openScore}
                         />
                       </div>
                     )}
@@ -4408,186 +3946,53 @@ export default function ManageEventPage() {
                         <TournamentBracket
                           matches={plateMatches}
                           stage="PLATE"
-                          onScoreMatch={scoreMatchQuick}
+                          onScoreMatch={openScore}
                         />
                       </div>
                     )}
                   </div>
                 )}
-                {matchView === 'courts' && matches.length > 0 && (
-                  <div className="org-court-board">
-                    {filteredMatches.length === 0 ? (
-                      <p className="muted">No matches match this filter.</p>
-                    ) : (
-                      <>
-                        {courtColumns.map((col) => {
-                          const courtMatches = filteredMatches.filter((m) => m.court_number === col.number)
-                          return (
-                            <div key={col.number} className="org-court-col">
-                              <h3>{col.name || `Court ${col.number}`}</h3>
-                              {courtMatches.length === 0 && <p className="muted">Free</p>}
-                              {courtMatches.map((m) => {
-                                const canTap = !!(m.team_a_id && m.team_b_id)
-                                return (
-                                <div
-                                  key={m.id}
-                                  className={`org-court-card is-${m.status.toLowerCase()}${canTap ? ' is-tap' : ''}${
-                                    matchSavingId === m.id || matchMovingId === m.id ? ' is-saving' : ''
-                                  }`}
-                                  role={canTap ? 'button' : undefined}
-                                  tabIndex={canTap ? 0 : undefined}
-                                  onClick={
-                                    canTap
-                                      ? (e) => {
-                                          if ((e.target as HTMLElement).closest('button')) return
-                                          scoreMatchQuick(m)
-                                        }
-                                      : undefined
-                                  }
-                                  onKeyDown={
-                                    canTap
-                                      ? (e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault()
-                                            scoreMatchQuick(m)
-                                          }
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  <strong>
-                                    {m.team_a_name || m.team_a_placeholder || 'TBD'} vs{' '}
-                                    {m.team_b_name || m.team_b_placeholder || 'TBD'}
-                                  </strong>
-                                  <span>
-                                    {knockoutRoundLabel(m.round, m.stage)}
-                                    {m.score ? ` · ${formatMatchScore(m.score)}` : ''}
-                                    {m.scheduled_start ? ` · ${formatTime(m.scheduled_start)}` : ''}
-                                  </span>
-                                  {renderMatchActions(m, true)}
-                                </div>
-                                )
-                              })}
-                            </div>
-                          )
-                        })}
-                        {filteredMatches.some((m) => m.court_number == null) && (
-                          <div className="org-court-col">
-                            <h3>Unassigned</h3>
-                            {filteredMatches
-                              .filter((m) => m.court_number == null)
-                              .map((m) => {
-                                const canTap = !!(m.team_a_id && m.team_b_id)
-                                return (
-                                  <div
-                                    key={m.id}
-                                    className={`org-court-card is-${m.status.toLowerCase()}${canTap ? ' is-tap' : ''}${
-                                      matchSavingId === m.id || matchMovingId === m.id ? ' is-saving' : ''
-                                    }`}
-                                    role={canTap ? 'button' : undefined}
-                                    tabIndex={canTap ? 0 : undefined}
-                                    onClick={
-                                      canTap
-                                        ? (e) => {
-                                            if ((e.target as HTMLElement).closest('button')) return
-                                            scoreMatchQuick(m)
-                                          }
-                                        : undefined
-                                    }
-                                    onKeyDown={
-                                      canTap
-                                        ? (e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault()
-                                              scoreMatchQuick(m)
-                                            }
-                                          }
-                                        : undefined
-                                    }
-                                  >
-                                    <strong>
-                                      {m.team_a_name || m.team_a_placeholder || 'TBD'} vs{' '}
-                                      {m.team_b_name || m.team_b_placeholder || 'TBD'}
-                                    </strong>
-                                    <span>
-                                      {knockoutRoundLabel(m.round, m.stage)}
-                                      {m.score ? ` · ${formatMatchScore(m.score)}` : ''}
-                                      {m.scheduled_start ? ` · ${formatTime(m.scheduled_start)}` : ''}
-                                    </span>
-                                    {renderMatchActions(m, true)}
-                                  </div>
-                                )
-                              })}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
                 {matchView === 'list' && (
                   <div className="org-table">
-                    {filteredMatches.map((m, idx) => {
-                      const canScore = !!(m.team_a_id && m.team_b_id)
-                      const prev = filteredMatches[idx - 1]
-                      const showPath =
-                        !!matchPathLabel(m.stage) &&
-                        (!prev || prev.stage !== m.stage)
-                      const laterRound = !canScore && (m.stage === 'KNOCKOUT' || m.stage === 'PLATE')
+                    {filteredMatches.map((m) => {
+                      const ready = !!(m.team_a_id && m.team_b_id)
+                      const done = isFinishedMatch(m)
+                      const slot = courtPlan.byMatch.get(m.id)
+                      const open = () => (ready ? openScore(m) : openMove(m))
                       return (
-                        <div key={m.id}>
-                          {showPath ? (
-                            <p className={`org-path-head org-path-head--${m.stage.toLowerCase()}`}>
-                              {matchPathLabel(m.stage)}
-                            </p>
-                          ) : null}
-                          <div
-                            className={`org-row ${m.status === 'CALLED' ? 'is-called' : ''} ${m.status === 'LIVE' ? 'is-live' : ''} ${m.status === 'AWAITING_CONFIRM' ? 'is-awaiting' : ''} ${m.stage === 'PLATE' ? 'is-plate' : ''} ${m.stage === 'KNOCKOUT' ? 'is-champ' : ''}${canScore ? ' is-tap' : ''}${
-                              matchSavingId === m.id || matchMovingId === m.id ? ' is-saving' : ''
-                            }`}
-                            role={canScore ? 'button' : undefined}
-                            tabIndex={canScore ? 0 : undefined}
-                            onClick={
-                              canScore
-                                ? (e) => {
-                                    if ((e.target as HTMLElement).closest('button')) return
-                                    scoreMatchQuick(m)
-                                  }
-                                : undefined
-                            }
-                            onKeyDown={
-                              canScore
-                                ? (e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault()
-                                      scoreMatchQuick(m)
-                                    }
-                                  }
-                                : undefined
-                            }
-                          >
-                            <div>
-                              <strong>
-                                {knockoutRoundLabel(m.round, m.stage)} ·{' '}
-                                {courtLabel(m.court_name, m.court_number)}
-                                {m.scheduled_start ? ` · ${formatTime(m.scheduled_start)}` : ''}
-                              </strong>
-                              <span>
-                                {m.team_a_name || m.team_a_placeholder || 'TBD'} vs{' '}
-                                {m.team_b_name || m.team_b_placeholder || 'TBD'}
-                                {m.score ? ` · ${formatMatchScore(m.score)}` : ''}
-                                {m.status === 'AWAITING_CONFIRM' ? ' · Player score' : ''}
-                              </span>
-                            </div>
-                            <div className="org-row-right">
-                              {canScore ? (
-                                renderMatchActions(m)
-                              ) : laterRound ? (
-                                <span className="badge badge-draft">After previous round</span>
-                              ) : (
-                                <span className="badge badge-draft">Waiting for teams</span>
-                              )}
-                            </div>
+                        <div
+                          key={m.id}
+                          className={`org-match-row${slot?.onCourt ? ' is-on' : ''}${
+                            m.status === 'AWAITING_CONFIRM' ? ' is-awaiting' : ''
+                          }`}
+                          onClick={(e) => {
+                            if (!(e.target as HTMLElement).closest('button')) open()
+                          }}
+                        >
+                          <div className="org-match-when">
+                            <strong>{formatTime(m.scheduled_start)}</strong>
+                            <span>{courtLabel(m.court_name, m.court_number)}</span>
                           </div>
+                          <div className="org-match-who">
+                            <span className={m.winner_id && m.winner_id === m.team_a_id ? 'won' : ''}>
+                              {m.team_a_name || m.team_a_placeholder || 'TBC'}
+                            </span>
+                            <span className={m.winner_id && m.winner_id === m.team_b_id ? 'won' : ''}>
+                              {m.team_b_name || m.team_b_placeholder || 'TBC'}
+                            </span>
+                            <small>
+                              {knockoutRoundLabel(m.round, m.stage)}
+                              {slot?.onCourt
+                                ? ' · On court'
+                                : m.status === 'WALKOVER'
+                                  ? ' · Walkover'
+                                  : ''}
+                            </small>
+                          </div>
+                          {(done || m.status === 'AWAITING_CONFIRM') && m.score && formatMatchScore(m.score) !== '-' ? (
+                            <strong className="org-match-score">{formatMatchScore(m.score)}</strong>
+                          ) : null}
+                          {active.tournament.status === 'COMPLETED' ? null : renderMatchAction(m)}
                         </div>
                       )
                     })}
@@ -4596,7 +4001,11 @@ export default function ManageEventPage() {
                     )}
                     {matches.length > 0 && filteredMatches.length === 0 && (
                       <p className="muted">
-                        {matchFilter === 'active' ? 'No open matches — try All.' : 'Nothing here.'}
+                        {matchQuery.trim()
+                          ? 'No match found.'
+                          : matchFilter === 'active'
+                            ? 'Everything that can be played has been played.'
+                            : 'No results yet.'}
                       </p>
                     )}
                   </div>
@@ -5248,6 +4657,7 @@ export default function ManageEventPage() {
             active?.tournament.status !== 'CANCELLED' &&
             !fixturesExist
           }
+          onRemove={entryRemoval(editTeam)}
           onClose={() => setEditTeam(null)}
           onSaved={(msg) => {
             showToast(msg)
@@ -5416,6 +4826,30 @@ export default function ManageEventPage() {
                     >
                       Walkover
                     </button>
+                    {isFinishedMatch(scoreMatch) ? null : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            setScoreMatch(null)
+                            openMove(scoreMatch)
+                          }}
+                        >
+                          Change court or time
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          disabled={moveMut.isPending}
+                          onClick={() =>
+                            moveMut.mutate({ matchId: scoreMatch.id, data: { notify_only: true } })
+                          }
+                        >
+                          Email players it’s time
+                        </button>
+                      </>
+                    )}
                     {winnerName && !hasAnyScore ? (
                       <span className="muted-note org-score-hint">
                         {scoreMatch.stage === 'SOCIAL' && scoreForm.status !== 'WALKOVER' ? 'Points decide the leaderboard, so add the score.' : `No score — ${winnerName} still gets the win.`}
@@ -5737,6 +5171,7 @@ function EditEntryModal({
   team,
   isSingles,
   canAddPartner,
+  onRemove,
   onClose,
   onSaved,
 }: {
@@ -5744,6 +5179,7 @@ function EditEntryModal({
   team: TournamentTeam
   isSingles: boolean
   canAddPartner: boolean
+  onRemove: (() => void) | null
   onClose: () => void
   onSaved: (msg: string) => void
 }) {
@@ -6104,6 +5540,16 @@ function EditEntryModal({
               {saving ? 'Saving…' : canAddPartner && partnerEmail.trim() ? 'Save & invite' : 'Save'}
             </button>
           </div>
+          {onRemove ? (
+            <button
+              type="button"
+              className="org-entry-remove"
+              onClick={onRemove}
+              disabled={saving}
+            >
+              {isSingles ? 'Remove player from event' : 'Remove team from event'}
+            </button>
+          ) : null}
         </form>
       </div>
     </div>

@@ -295,6 +295,11 @@
 }
 
 /* Mobile: stacked rows, no sideways scroll */
+.fixtures-status.is-on {
+  color: var(--court-bright);
+  font-weight: 700;
+}
+
 @media (max-width: 720px) {
   .fixtures-page {
     max-width: none;
@@ -329,32 +334,23 @@
 
   .fixtures-table tr {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: 4.4rem minmax(0, 1fr) auto;
     grid-template-areas:
-      'time court status'
-      'match match match'
-      'score score action';
-    column-gap: 0.55rem;
-    row-gap: 0.2rem;
+      'time match status'
+      'court match score'
+      'court match action';
+    grid-template-rows: auto auto 1fr;
+    column-gap: 0.7rem;
     align-items: baseline;
-    margin: 0 0 0.55rem;
-    padding: 0.75rem 0.85rem;
-    border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-    border-radius: 12px;
-    background: var(--surface, #fff);
+    padding: 0.6rem 0.15rem;
+    border-bottom: 1px solid var(--line);
   }
 
   .fixtures-table tr.is-mine {
+    margin: 0 -0.5rem;
+    padding-inline: 0.65rem;
+    border-radius: 10px;
     background: color-mix(in srgb, var(--ball) 16%, #fff);
-  }
-
-  .fixtures-table tr.is-interactive {
-    border-color: rgba(11, 61, 46, 0.28);
-    box-shadow: inset 0 0 0 1px rgba(11, 61, 46, 0.04);
-  }
-
-  .fixtures-table tbody tr:last-child {
-    margin-bottom: 0;
   }
 
   .fixtures-table th,
@@ -380,7 +376,6 @@
 
   .fixtures-match {
     grid-area: match;
-    margin-top: 0.2rem;
   }
 
   .fixtures-sides {
@@ -402,12 +397,14 @@
 
   .fixtures-score {
     grid-area: score;
-    margin-top: 0.15rem;
-    font-size: 0.95rem;
+    justify-self: end;
+    font-size: 1rem;
+    font-weight: 700;
   }
 
-  .fixtures-winner-line {
-    font-size: 0.82rem;
+  /* The winning side is already marked by name */
+  .fixtures-score-nums + .fixtures-winner-line {
+    display: none;
   }
 
   .fixtures-score[data-empty='true'] {
