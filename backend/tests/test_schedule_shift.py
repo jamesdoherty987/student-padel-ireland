@@ -15,7 +15,7 @@ from app.models import (
     UserRole,
 )
 from app.services.schedule_adjust import preview_shift_count, shift_matches_after
-from app.services.tournament_generator import _avoid_lunch_window
+from app.services.court_packer import slot_starts
 
 
 def _session():
@@ -33,11 +33,11 @@ def test_avoid_lunch_pushes_overlap():
     lunch_end = lunch + timedelta(minutes=60)
     slot = timedelta(minutes=20)
     assert (
-        _avoid_lunch_window(datetime(2026, 11, 18, 13, 50, tzinfo=timezone.utc), slot, lunch, 60)
+        next(slot_starts(datetime(2026, 11, 18, 13, 50, tzinfo=timezone.utc), slot, lunch, 60))
         == lunch_end
     )
     early = datetime(2026, 11, 18, 11, 0, tzinfo=timezone.utc)
-    assert _avoid_lunch_window(early, slot, lunch, 60) == early
+    assert next(slot_starts(early, slot, lunch, 60)) == early
 
 
 def test_shift_knockout_after_2pm():

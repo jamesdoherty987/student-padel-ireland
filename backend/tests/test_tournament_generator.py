@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 
 import pytest
@@ -11,6 +11,8 @@ import pytest
 from app.services.tournament_generator import (
     GeneratorConfig,
     TeamRef,
+    build_mexicano_next_round,
+    fit_cup_and_shield,
     generate_tournament,
     preview_draw,
     _balanced_group_sizes,
@@ -267,21 +269,180 @@ def test_no_bye_vs_bye_when_padding_bracket():
     assert bye_sides == 8  # 32 - 24
 
 
-def test_knockout_rounds_do_not_overlap_in_time():
-    result = generate_tournament(_config(48, courts=6, group_size=4, advance=2))
-    ko = [m for m in result.matches if m.stage == "KNOCKOUT"]
-    by_round: dict[str, list] = defaultdict(list)
-    for m in ko:
-        assert m.scheduled_start is not None
-        by_round[m.round].append(m.scheduled_start)
-    # Preserve generator round order
-    order = result.knockout_rounds
-    for earlier, later in zip(order, order[1:]):
-        if earlier not in by_round or later not in by_round:
+def _assert_schedule_sound(result, courts: int, minutes: int = 20):
+    """No court or team double-booked, and no knockout match before its feeders finish."""
+    slot = timedelta(minutes=minutes)
+    seen_courts = set()
+    seen_teams = set()
+    for m in result.matches:
+        if m.scheduled_start is None:
+            # Only byes go without a court
+            assert "BYE" in (m.team_a_placeholder, m.team_b_placeholder)
             continue
-        earlier_endish = max(by_round[earlier])
-        later_start = min(by_round[later])
-        assert later_start > earlier_endish, f"{later} starts before {earlier} finishes"
+        assert 1 <= m.court_number <= courts
+        assert (m.scheduled_start, m.court_number) not in seen_courts
+        seen_courts.add((m.scheduled_start, m.court_number))
+        sides = [m.team_a_id, m.team_b_id, *(m.side_a_entry_ids or ()), *(m.side_b_entry_ids or ())]
+        for tid in filter(None, sides):
+            assert (m.scheduled_start, tid) not in seen_teams
+            seen_teams.add((m.scheduled_start, tid))
+    for stage in ("KNOCKOUT", "PLATE"):
+        tree = [m for m in result.matches if m.stage == stage]
+        for m in tree:
+            if m.feeds_into_index is not None and m.scheduled_start:
+                assert tree[m.feeds_into_index].scheduled_start >= m.scheduled_start + slot
+    group_starts = [m.scheduled_start for m in result.matches if m.stage == "GROUP"]
+    ko_starts = [
+        m.scheduled_start for m in result.matches if m.stage != "GROUP" and m.scheduled_start
+    ]
+    if group_starts and ko_starts:
+        assert min(ko_starts) >= max(group_starts) + slot
+
+
+def _per_slot(matches) -> list[int]:
+    counts = Counter(m.scheduled_start for m in matches if m.scheduled_start)
+    return [counts[k] for k in sorted(counts)]
+
+
+def _dual_config(n: int, courts: int, cup: int = 16, shield: int = 16) -> GeneratorConfig:
+    cfg = _config(n, courts=courts)
+    cfg.enable_plate = True
+    cfg.championship_size = cup
+    cfg.plate_size = shield
+    return cfg
+
+
+def test_knockout_never_starts_before_feeders():
+    result = generate_tournament(_config(48, courts=6, group_size=4, advance=2))
+    _assert_schedule_sound(result, courts=6)
+
+
+@pytest.mark.parametrize("n,courts", [(32, 4), (32, 6), (48, 6), (40, 5), (36, 3)])
+def test_cup_and_shield_run_together_and_fill_courts(n, courts):
+    result = generate_tournament(_dual_config(n, courts))
+    _assert_schedule_sound(result, courts)
+    cup = [m for m in result.matches if m.stage == "KNOCKOUT"]
+    shield = [m for m in result.matches if m.stage == "PLATE"]
+    # Both start in the first knockout slot
+    assert min(m.scheduled_start for m in cup) == min(m.scheduled_start for m in shield)
+    # Every court is busy until only the closing rounds are left
+    counts = _per_slot(cup + shield)
+    assert all(c == courts for c in counts[:-3])
+    # 30 matches, last rounds limited by the bracket itself: nothing shorter exists
+    assert len(counts) <= -(-30 // courts) + 2
+
+
+@pytest.mark.parametrize("n,courts,group_size", [(16, 4, 4), (24, 5, 4), (20, 4, 5), (30, 7, 3), (11, 3, 4)])
+def test_group_stage_has_no_idle_courts(n, courts, group_size):
+    cfg = _config(n, courts=courts, group_size=group_size)
+    cfg.format = "GROUP_STAGE"
+    result = generate_tournament(cfg)
+    _assert_schedule_sound(result, courts)
+    counts = _per_slot(result.matches)
+    sizes = [len(g.team_ids) for g in result.groups]
+    # A group of k can use at most k // 2 courts at once
+    longest_group = max(s if s % 2 else s - 1 for s in sizes)
+    assert len(counts) == max(-(-len(result.matches) // courts), longest_group)
+
+
+@pytest.mark.parametrize("n", [5, 9, 10, 16])
+def test_round_robin_is_as_short_as_possible(n):
+    cfg = _config(n, courts=3)
+    cfg.format = "ROUND_ROBIN"
+    result = generate_tournament(cfg)
+    _assert_schedule_sound(result, 3)
+    rounds = n if n % 2 else n - 1
+    assert len(_per_slot(result.matches)) == max(-(-len(result.matches) // 3), rounds)
+
+
+def test_schedule_skips_lunch():
+    cfg = _dual_config(32, 6)
+    cfg.lunch_break_start = cfg.start_time + timedelta(minutes=130)
+    cfg.lunch_break_minutes = 45
+    result = generate_tournament(cfg)
+    _assert_schedule_sound(result, 6)
+    lunch_end = cfg.lunch_break_start + timedelta(minutes=45)
+    for m in result.matches:
+        clear = (
+            m.scheduled_start + timedelta(minutes=20) <= cfg.lunch_break_start
+            or m.scheduled_start >= lunch_end
+        )
+        assert clear
+
+
+@pytest.mark.parametrize(
+    "n,cup,shield,expected",
+    [
+        (32, 16, 16, (16, 16, 0)),
+        (28, 16, 16, (16, 16, 4)),
+        (20, 16, 16, (16, 4, 0)),
+        (17, 16, 16, (8, 16, 7)),
+        (4, 16, 16, (2, 2, 0)),
+        (48, 16, 16, (16, 16, 0)),
+    ],
+)
+def test_cup_and_shield_fit_short_fields(n, cup, shield, expected):
+    assert fit_cup_and_shield(n, cup, shield) == expected
+    result = generate_tournament(_dual_config(n, 4, cup, shield))
+    _assert_schedule_sound(result, 4)
+    plate = [m for m in result.matches if m.stage == "PLATE"]
+    seeds = {
+        p
+        for m in plate
+        for p in (m.team_a_placeholder, m.team_b_placeholder)
+        if p and p.startswith("Plate seed")
+    }
+    assert len(seeds) == expected[1] - expected[2]
+
+
+@pytest.mark.parametrize("n,courts", [(8, 2), (12, 3), (16, 4), (20, 5)])
+def test_americano_full_cycle_is_perfectly_balanced(n, courts):
+    cfg = _config(n, courts=courts)
+    cfg.format = "AMERICANO"
+    cfg.social_rounds = n - 1
+    result = generate_tournament(cfg)
+    _assert_schedule_sound(result, courts)
+    partners, opponents = Counter(), Counter()
+    for m in result.matches:
+        partners[frozenset(m.side_a_entry_ids)] += 1
+        partners[frozenset(m.side_b_entry_ids)] += 1
+        for a in m.side_a_entry_ids:
+            for b in m.side_b_entry_ids:
+                opponents[frozenset((a, b))] += 1
+    assert set(partners.values()) == {1} and len(partners) == n * (n - 1) // 2
+    assert set(opponents.values()) == {2}
+
+
+@pytest.mark.parametrize("n,courts", [(10, 2), (16, 2), (13, 3), (22, 5)])
+def test_americano_shares_sit_outs_fairly(n, courts):
+    cfg = _config(n, courts=courts)
+    cfg.format = "AMERICANO"
+    cfg.social_rounds = 8
+    result = generate_tournament(cfg)
+    _assert_schedule_sound(result, courts)
+    games, partners = Counter({t.id: 0 for t in cfg.teams}), Counter()
+    for m in result.matches:
+        games.update([*m.side_a_entry_ids, *m.side_b_entry_ids])
+        partners.update([frozenset(m.side_a_entry_ids), frozenset(m.side_b_entry_ids)])
+    assert max(games.values()) - min(games.values()) <= 1
+    assert max(partners.values()) == 1
+
+
+def test_mexicano_rotates_sit_outs():
+    teams = [TeamRef(id=f"p{i}", name=f"P{i}") for i in range(10)]
+    games = Counter({t.id: 0 for t in teams})
+    for r in range(2, 12):
+        result = build_mexicano_next_round(
+            ranked_teams=teams,
+            courts=2,
+            round_index=r,
+            start_time=datetime(2026, 6, 15, 10, 0),
+            match_duration_minutes=15,
+            games_played=dict(games),
+        )
+        for m in result.matches:
+            games.update([*m.side_a_entry_ids, *m.side_b_entry_ids])
+        assert max(games.values()) - min(games.values()) <= 1
 
 
 def test_twelve_teams_bye_padding():
