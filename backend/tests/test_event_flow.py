@@ -299,3 +299,126 @@ def test_dashboard_counts_scores_waiting_and_when_courts_came_free(db):
         if m["finished_at"]
     }
     assert list(ended) == [str(first.id)]
+
+
+def _bracket_seats(db, t):
+    db.expire_all()
+    return {
+        m.stage + str(m.sort_order): (m.team_a_id, m.team_b_id, m.status)
+        for m in db.query(Match).filter(
+            Match.tournament_id == t.id, Match.stage.in_(["KNOCKOUT", "PLATE"])
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    "entries,fields",
+    [
+        (13, {"enable_plate": True, "championship_size": 8, "plate_size": 8}),
+        (9, {"group_size": 3, "teams_advance_per_group": 2}),
+    ],
+)
+def test_correcting_a_group_result_refills_the_unplayed_knockout(db, entries, fields):
+    admin, t, _ = _event(db, entries=entries, **fields)
+    client = _as(admin)
+    assert client.post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+    group = [m.id for m in _open(db, t) if m.stage == "GROUP"]
+    for mid in group:
+        assert _score(client, db.get(Match, mid)).status_code == 200
+    before = _bracket_seats(db, t)
+
+    def resave(a, b):
+        r = client.patch(
+            f"/api/matches/{group[0]}/score",
+            json={"set1_a": a, "set1_b": b, "status": "COMPLETED", "force": True},
+        )
+        assert r.status_code == 200, r.text
+
+    # Same score again changes nothing, byes included
+    resave(21, 12)
+    assert _bracket_seats(db, t) == before
+
+    # Clearing empties the draw; the same score fills it exactly as it was
+    client.patch(f"/api/matches/{group[0]}/score", json={"status": "SCHEDULED", "force": True})
+    assert not any(a or b for a, b, _ in _bracket_seats(db, t).values())
+    resave(21, 12)
+    assert _bracket_seats(db, t) == before
+
+    # Turn the group over: seats must match a draw filled from the corrected tables
+    for mid in group:
+        r = client.patch(
+            f"/api/matches/{mid}/score",
+            json={"set1_a": 3, "set1_b": 21, "status": "COMPLETED", "force": True},
+        )
+        assert r.status_code == 200, r.text
+    after = _bracket_seats(db, t)
+    assert after != before
+    tables = client.get(f"/api/tournaments/{t.slug}/standings").json()
+    path = {r["team_id"]: r["qualification"] for g in tables for r in g["standings"]}
+    for key, (a, b, _) in after.items():
+        for team in filter(None, (a, b)):
+            assert path[str(team)] == ("shield" if key.startswith("PLATE") else path[str(team)])
+            assert path[str(team)] != "out"
+            if fields.get("enable_plate") and key.startswith("KNOCKOUT"):
+                assert path[str(team)] == "cup"
+
+    # Once a knockout match is played, its teams stay where they are
+    first = next(m for m in _open(db, t) if m.stage == "KNOCKOUT")
+    assert _score(client, first).status_code == 200
+    locked = _bracket_seats(db, t)
+    resave(21, 0)
+    assert _bracket_seats(db, t) == locked
+
+
+def test_changing_start_or_courts_moves_the_draw(db):
+    admin, t, _ = _event(db, entries=16, enable_plate=True, championship_size=8, plate_size=8)
+    client = _as(admin)
+    assert client.post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+    starts = sorted(match_start_utc(m) for m in db.query(Match) if m.scheduled_start)
+    new_date = (t.event_date + timedelta(days=7)).isoformat()
+    r = client.patch(
+        f"/api/tournaments/{t.id}", json={"event_date": new_date, "start_time": "11:30:00"}
+    )
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    moved = sorted(match_start_utc(m) for m in db.query(Match) if m.scheduled_start)
+    assert moved[0] == event_local_cutoff(t, time(11, 30))
+    assert moved[-1] - moved[0] == starts[-1] - starts[0]
+
+    r = client.patch(f"/api/tournaments/{t.id}", json={"number_of_courts": 2})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    _assert_no_clashes(db, t, 2)
+    assert min(match_start_utc(m) for m in db.query(Match) if m.scheduled_start) == moved[0]
+
+
+def test_changing_start_after_play_begins_leaves_times_alone(db):
+    admin, t, _ = _event(db, entries=8)
+    client = _as(admin)
+    assert client.post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+    assert _score(client, _open(db, t)[0]).status_code == 200
+    times = {m.id: m.scheduled_start for m in db.query(Match)}
+    r = client.patch(f"/api/tournaments/{t.id}", json={"start_time": "12:00:00"})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert {m.id: m.scheduled_start for m in db.query(Match)} == times
+
+
+def test_dashboard_reaches_all_played_with_byes_and_walkovers(db):
+    admin, t, _ = _event(db, entries=5, format="STRAIGHT_KNOCKOUT")
+    client = _as(admin)
+    assert client.post(f"/api/tournaments/{t.id}/generate", json={}).status_code == 200
+
+    def row():
+        return client.get("/api/organiser/dashboard").json()["tournaments"][0]
+
+    assert (row()["completed_matches"], row()["total_matches"]) == (0, 4)  # 5 teams, 3 byes
+    first = _open(db, t)[0]
+    r = client.patch(
+        f"/api/matches/{first.id}/score",
+        json={"status": "WALKOVER", "winner_id": str(first.team_a_id)},
+    )
+    assert r.status_code == 200, r.text
+    while todo := _open(db, t):
+        assert _score(client, todo[0]).status_code == 200
+    assert (row()["completed_matches"], row()["total_matches"]) == (4, 4)

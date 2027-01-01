@@ -569,7 +569,9 @@ export default function TournamentDetailPage() {
         </div>
         {canJoin && !singles && (
           <p className="tour-join-hint">
-            One of you signs up and pays for you + your friend - they get an invite, no separate charge
+            {tournament.entry_fee_cents > 0
+              ? 'One of you signs up and pays for you and your partner. They get an invite.'
+              : 'One of you signs up for both. Your partner gets an invite.'}
           </p>
         )}
 
@@ -614,8 +616,21 @@ export default function TournamentDetailPage() {
             <span>Courts</span>
           </div>
           <div>
-            <strong>{formatMoney(Math.round(perPlayerFeeCents(tournament.entry_fee_cents, tournament.play_format)), tournament.currency)}</strong>
-            <span>{tournament.pay_on_arrival ? 'Per player · pay on arrival' : 'Per player'}</span>
+            <strong>
+              {tournament.entry_fee_cents <= 0
+                ? 'Free'
+                : formatMoney(
+                    Math.round(perPlayerFeeCents(tournament.entry_fee_cents, tournament.play_format)),
+                    tournament.currency,
+                  )}
+            </strong>
+            <span>
+              {tournament.entry_fee_cents <= 0
+                ? 'No entry fee'
+                : tournament.pay_on_arrival
+                  ? 'Per player · pay on arrival'
+                  : 'Per player'}
+            </span>
           </div>
         </div>
 

@@ -713,6 +713,8 @@ export const platformApi = {
       stripe_publishable_key: string | null
       /** Platform fee added on Stripe Checkout only (0 when Stripe off / unset) */
       service_fee_cents?: number
+      /** What this server version supports (missing on servers from before 2027) */
+      features?: string[]
     }>('/api/config/public'),
   /** Soft native update policy (public, no auth). */
   appVersion: () =>

@@ -40,6 +40,11 @@ export function isFinishedMatch(m: Pick<Match, 'status'>) {
   return m.status === 'COMPLETED' || m.status === 'WALKOVER' || m.status === 'CANCELLED'
 }
 
+/** A free pass to the next round: stored as a match, but nobody plays it. */
+export function isByeMatch(m: Pick<Match, 'team_a_placeholder' | 'team_b_placeholder'>) {
+  return [m.team_a_placeholder, m.team_b_placeholder].some((p) => p?.toUpperCase() === 'BYE')
+}
+
 /** Played: the court is free even if the other side still has to confirm. */
 function hasLeftCourt(m: Match) {
   return isFinishedMatch(m) || m.status === 'AWAITING_CONFIRM'

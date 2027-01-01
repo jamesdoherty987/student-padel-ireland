@@ -19,7 +19,7 @@ import {
 import { downloadGroupFixturesPdf } from '../utils/fixturesPdf'
 import { cleanInviteCode } from '../utils/inviteCode'
 import { getRememberedPrivateInvite } from '../utils/privateEventAccess'
-import { planCourts, roundUpFive } from '../utils/courtQueue'
+import { isByeMatch, planCourts, roundUpFive } from '../utils/courtQueue'
 import './Fixtures.css'
 import './Tournament.css'
 import '../components/TournamentForm.css'
@@ -106,6 +106,7 @@ export default function FixturesPage() {
   const scoringMode =
     (tournament?.scoring_mode || 'SIMPLE').toUpperCase() === 'BEST_OF_3' ? 'BEST_OF_3' : 'SIMPLE'
 
+  const fixtureCount = matches.filter((m) => !isByeMatch(m)).length
   const hasMine = matches.some((m) => !!m.my_side)
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -327,8 +328,8 @@ export default function FixturesPage() {
             · {formatTime(tournament.start_time)}
           </p>
           <p className="fixtures-meta">
-            {statusLabel(tournament.status)} · {matches.length} fixture
-            {matches.length === 1 ? '' : 's'}
+            {statusLabel(tournament.status)} · {fixtureCount} fixture
+            {fixtureCount === 1 ? '' : 's'}
             {isOps ? ' · Tap a match to score' : ''}
           </p>
           <div className="fixtures-actions">

@@ -107,6 +107,8 @@ def public_config():
         "environment": settings.environment,
         # Charged on Stripe Checkout only (not pay-on-arrival)
         "service_fee_cents": fee if settings.stripe_secret_key else 0,
+        # Lets newer app builds hide options this server would refuse
+        "features": ["social_formats", "schedule_repack"],
     }
 
 

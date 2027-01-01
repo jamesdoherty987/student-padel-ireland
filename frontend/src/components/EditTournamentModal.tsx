@@ -181,7 +181,17 @@ export default function EditTournamentModal({
       await qc.invalidateQueries({ queryKey: ['manage-dashboard'] })
       await qc.invalidateQueries({ queryKey: ['tournament', tournament.slug] })
       await qc.invalidateQueries({ queryKey: ['tournaments'] })
-      onSaved('Tournament updated')
+      const drawMayMove =
+        fixturesExist &&
+        (form.event_date !== tournament.event_date.slice(0, 10) ||
+          form.start_time.slice(0, 5) !== tournament.start_time.slice(0, 5) ||
+          form.number_of_courts !== tournament.number_of_courts)
+      if (fixturesExist) {
+        for (const key of ['org-matches', 'matches', 'player-view', 'display']) {
+          void qc.invalidateQueries({ queryKey: [key] })
+        }
+      }
+      onSaved(drawMayMove ? 'Saved. Check the match times below' : 'Tournament updated')
       onClose()
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Could not save changes'))
