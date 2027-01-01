@@ -51,7 +51,7 @@ import {
 import { mediaUrl } from '../utils/media'
 import { APP_STORE_URL } from '../utils/storeUrls'
 import { groupEvents } from '../utils/eventGroups'
-import { isFinishedMatch, planCourts } from '../utils/courtQueue'
+import { isByeMatch, isFinishedMatch, planCourts } from '../utils/courtQueue'
 import { sortByScheduledStart } from '../utils/matchTiming'
 import {
   TEAM_GENDER_OPTIONS,
@@ -620,7 +620,8 @@ export default function ManageEventPage() {
         bye_slots?: number
         advance_adjusted?: boolean
       }
-      const matchesN = d.matches ?? 0
+      // Byes are stored as matches but nobody plays them
+      const matchesN = Math.max(0, (d.matches ?? 0) - (d.bye_slots ?? 0))
       const groupsN = d.groups ?? 0
       const sizes = d.group_sizes?.length ? ` · groups ${formatGroupSizes(d.group_sizes)}` : ''
       const byes = d.bye_slots ? ` · ${d.bye_slots} KO bye${d.bye_slots === 1 ? '' : 's'}` : ''
@@ -1098,7 +1099,9 @@ export default function ManageEventPage() {
     if (correcting) {
       void confirmDialog({
         title: 'Correct this result?',
-        message: matchToSave.ratings_applied
+        message: matchToSave.stage === 'GROUP' && matches.some((m) => m.stage === 'KNOCKOUT')
+          ? 'Standings update, and the knockout is filled again from the new tables. If a knockout match has already been played, its teams stay as they are.'
+          : matchToSave.ratings_applied
           ? 'Standings and the bracket will update. Ireland ratings already applied for this match are not recalculated.'
           : 'This replaces the saved result and updates standings / the next round.',
         confirmLabel: 'Save correction',
@@ -1588,7 +1591,7 @@ export default function ManageEventPage() {
   /** Desk pulse: progress + anything that needs a fix. */
   const dayOps = useMemo(() => {
     const done = matches.filter(
-      (m) => m.status === 'COMPLETED' || m.status === 'WALKOVER',
+      (m) => (m.status === 'COMPLETED' || m.status === 'WALKOVER') && !isByeMatch(m),
     ).length
     const pendingConfirm = matches.filter((m) => m.status === 'AWAITING_CONFIRM')
     const needsCourt = matches.filter(
@@ -1721,7 +1724,7 @@ export default function ManageEventPage() {
 
   // Mexicano rounds are added one by one, so count the ones still to come
   const plannedMatches = useMemo(() => {
-    const real = matches.filter((m) => m.status !== 'CANCELLED').length
+    const real = matches.filter((m) => m.status !== 'CANCELLED' && !isByeMatch(m)).length
     if (activeFormat !== 'MEXICANO') return real
     const made = new Set(matches.map((m) => m.round)).size
     const rounds = Math.max(made, tournamentDetail?.social_rounds ?? made)

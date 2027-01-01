@@ -120,6 +120,7 @@ from app.services.tournament_generator import (
     GeneratorConfig,
     TeamRef,
     _order_teams_for_seeding,
+    _ordinal,
     build_mexicano_next_round,
     generate_tournament,
 )
@@ -730,6 +731,15 @@ def _event_started(t: Tournament) -> bool:
     return datetime.now(timezone.utc) >= _event_start_utc(t)
 
 
+def _event_day_over(t: Tournament) -> bool:
+    """True once the event is clearly in the past. A late night that runs past midnight is not."""
+    from app.services.reminders import ireland_today
+
+    return t.event_date < ireland_today() and (
+        datetime.now(timezone.utc) - _event_start_utc(t) > timedelta(hours=16)
+    )
+
+
 def _autoclose_registration_if_needed(t: Tournament) -> bool:
     """Close REGISTRATION_OPEN when deadline or event start has passed. Returns True if changed."""
     if t.status != TournamentStatus.REGISTRATION_OPEN.value:
@@ -1272,9 +1282,54 @@ def _sync_courts(
         else:
             db.add(Court(tournament_id=tournament_id, name=desired, court_number=i))
 
-    for num, court in by_num.items():
-        if num > number_of_courts:
-            db.delete(court)
+    removed = [court for num, court in by_num.items() if num > number_of_courts]
+    if removed:
+        # Matches point at the court row, so let go of it before deleting
+        db.query(Match).filter(Match.court_id.in_([c.id for c in removed])).update(
+            {Match.court_id: None}, synchronize_session=False
+        )
+    for court in removed:
+        db.delete(court)
+
+
+def _move_draw_with_start(db: Session, t: Tournament, delta: timedelta) -> None:
+    """Event date or start time changed: move the whole draw too, if nothing is played yet."""
+    if not delta:
+        return
+    matches = db.query(Match).filter(Match.tournament_id == t.id).all()
+    if any(
+        m.status not in (MatchStatus.SCHEDULED.value, MatchStatus.CANCELLED.value)
+        and m.scheduled_start
+        and m.team_a_id
+        and m.team_b_id
+        for m in matches
+    ):
+        return
+    for m in matches:
+        if m.scheduled_start:
+            m.scheduled_start = m.scheduled_start + delta
+
+
+def _rehome_matches_on_removed_courts(db: Session, t: Tournament) -> None:
+    """Fewer courts than the draw was made for: re-plan so no match is on a missing court."""
+    from app.services.schedule_adjust import repack_remaining
+
+    if t.status in (TournamentStatus.COMPLETED.value, TournamentStatus.CANCELLED.value):
+        return
+    if _event_day_over(t):
+        return
+    db.flush()
+    stranded = (
+        db.query(Match.id)
+        .filter(
+            Match.tournament_id == t.id,
+            Match.status == MatchStatus.SCHEDULED.value,
+            Match.court_number > t.number_of_courts,
+        )
+        .first()
+    )
+    if stranded:
+        repack_remaining(db, t)
 
 
 def _is_singles(t: Tournament) -> bool:
@@ -1541,6 +1596,63 @@ def _awaiting_knockout_placeholder(db: Session, t: Tournament, *, qual: str | No
         "score_submitted_by_me": False,
         "awaiting_knockout_draw": True,
     }
+
+
+def _unseat_knockout_draw(db: Session, t: Tournament) -> bool:
+    """
+    Put a filled but unplayed knockout back to its seed labels.
+
+    Call before a finished group result changes: the draw is filled again from the
+    corrected tables. Does nothing once any knockout match has been played or started,
+    because those teams can no longer be moved.
+    """
+    if not _groups_finished(db, t.id):
+        return False
+    bracket = (
+        db.query(Match)
+        .options(joinedload(Match.score))
+        .filter(Match.tournament_id == t.id, Match.stage.in_(["KNOCKOUT", "PLATE"]))
+        .all()
+    )
+    if not any(m.team_a_id or m.team_b_id for m in bracket):
+        return False
+
+    def is_bye(m: Match) -> bool:
+        return "BYE" in ((m.team_a_placeholder or "").upper(), (m.team_b_placeholder or "").upper())
+
+    untouched = (MatchStatus.SCHEDULED.value, MatchStatus.CANCELLED.value)
+    if any(m.status not in untouched and not is_bye(m) for m in bracket):
+        return False
+
+    groups = db.query(Group).filter(Group.tournament_id == t.id).order_by(Group.sort_order).all()
+    ranked = {g.name.upper(): _group_standings_ranked(db, t, g) for g in groups}
+    labels: dict[UUID, str] = {}
+    if t.enable_plate:
+        cup = int(t.championship_size or 16)
+        for i, team_id in enumerate(_ordered_group_qualifiers(groups, ranked), start=1):
+            labels[team_id] = f"Championship seed {i}" if i <= cup else f"Plate seed {i - cup}"
+    else:
+        for name, team_ids in ranked.items():
+            for rank, team_id in enumerate(team_ids, start=1):
+                labels[team_id] = f"{_ordinal(rank)} Group {name}"
+
+    fed = {m.next_match_id for m in bracket if m.next_match_id}
+    for m in bracket:
+        for side in ("a", "b"):
+            team_id = getattr(m, f"team_{side}_id")
+            if not team_id:
+                continue
+            setattr(m, f"team_{side}_id", None)
+            setattr(
+                m,
+                f"team_{side}_placeholder",
+                "TBD" if m.id in fed else labels.get(team_id, "TBD"),
+            )
+        if m.status == MatchStatus.WALKOVER.value:
+            m.status = MatchStatus.SCHEDULED.value
+        m.winner_id = None
+    db.flush()
+    return True
 
 
 def _seed_knockout_from_standings(db: Session, t: Tournament) -> int:
@@ -2006,10 +2118,12 @@ def update_tournament(
                 "Can’t reopen registration — the event start time has passed",
             )
 
+    start_before = _event_start_utc(t)
     for field, value in data.items():
         if hasattr(value, "value"):
             value = value.value
         setattr(t, field, value)
+    _move_draw_with_start(db, t, _event_start_utc(t) - start_before)
     if _is_social_format(t):
         t.play_format = PlayFormat.SINGLES.value
         t.enable_plate = False
@@ -2022,6 +2136,7 @@ def update_tournament(
             t.number_of_courts,
             court_names if court_names is not None else None,
         )
+        _rehome_matches_on_removed_courts(db, t)
     if registration_fields is not None:
         sync_registration_fields(db, t.id, registration_fields)
     db.commit()
@@ -3916,7 +4031,6 @@ def _add_mexicano_round(db: Session, t: Tournament) -> dict:
     if len(ranked_refs) < 4:
         raise HTTPException(400, "Need at least 4 active players for the next round")
 
-    from app.services.reminders import ireland_today
     from app.services.schedule_adjust import match_start_utc, next_kickoff
 
     last_starts = [match_start_utc(m) for m in latest if m.scheduled_start]
@@ -3926,7 +4040,7 @@ def _add_mexicano_round(db: Session, t: Tournament) -> dict:
         start_dt = datetime.combine(t.event_date, t.start_time, tzinfo=DUBLIN_TZ).astimezone(
             timezone.utc
         )
-    if t.event_date == ireland_today():
+    if _event_started(t) and not _event_day_over(t):
         # Running late: never schedule the next round in the past
         start_dt = max(start_dt, next_kickoff(t, datetime.now(timezone.utc)))
 
@@ -4133,6 +4247,12 @@ def update_score(
             raise HTTPException(400, "Both teams must be set before scoring this match")
     if body.status == MatchStatus.COMPLETED:
         _require_social_points(m, body.set1_a, body.set1_b)
+
+    if m.stage == "GROUP" and m.status in (
+        MatchStatus.COMPLETED.value,
+        MatchStatus.WALKOVER.value,
+    ):
+        _unseat_knockout_draw(db, t)
 
     if not m.score:
         m.score = MatchScore(match_id=m.id)
@@ -4668,7 +4788,6 @@ def repack_tournament_schedule(
     db: Session = Depends(get_db),
 ):
     """Re-plan all unplayed matches so every court is used, starting from now."""
-    from app.services.reminders import ireland_today
     from app.services.schedule_adjust import repack_remaining
 
     t = db.get(Tournament, tournament_id)
@@ -4677,7 +4796,7 @@ def repack_tournament_schedule(
     _assert_organiser(user, t, db)
     if t.status in (TournamentStatus.COMPLETED.value, TournamentStatus.CANCELLED.value):
         raise HTTPException(400, "This tournament is finished")
-    if t.event_date < ireland_today():
+    if _event_day_over(t):
         raise HTTPException(400, "The event date has passed. Change the date first.")
     return ScheduleRepackOut(**repack_remaining(db, t, dry_run=dry_run))
 
@@ -6274,7 +6393,12 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
     if tournaments:
         for tournament_id, match_status, n in (
             db.query(Match.tournament_id, Match.status, func.count(Match.id))
-            .filter(Match.tournament_id.in_([t.id for t in tournaments]))
+            .filter(
+                Match.tournament_id.in_([t.id for t in tournaments]),
+                # A bye is stored as a match, but nobody plays it
+                func.coalesce(Match.team_a_placeholder, "") != "BYE",
+                func.coalesce(Match.team_b_placeholder, "") != "BYE",
+            )
             .group_by(Match.tournament_id, Match.status)
             .all()
         ):
@@ -6313,7 +6437,9 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
         ]
         by_status = match_counts.get(t.id, {})
         live = by_status.get(MatchStatus.LIVE.value, 0)
-        completed = by_status.get(MatchStatus.COMPLETED.value, 0)
+        completed = by_status.get(MatchStatus.COMPLETED.value, 0) + by_status.get(
+            MatchStatus.WALKOVER.value, 0
+        )
         has_fixtures = bool(by_status)
         checked = (
             db.query(Team)
@@ -6343,7 +6469,8 @@ def organiser_dashboard(user: User = Depends(get_current_user), db: Session = De
                 ),
                 "live_matches": live,
                 "completed_matches": completed,
-                "total_matches": sum(by_status.values()),
+                "total_matches": sum(by_status.values())
+                - by_status.get(MatchStatus.CANCELLED.value, 0),
                 "scores_to_confirm": by_status.get(MatchStatus.AWAITING_CONFIRM.value, 0),
                 "has_fixtures": has_fixtures,
                 "checked_in": checked,

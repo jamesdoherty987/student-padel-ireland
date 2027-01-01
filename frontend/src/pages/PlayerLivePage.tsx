@@ -12,7 +12,7 @@ import TournamentBracket from '../components/TournamentBracket'
 import '../components/ScoreSheet.css'
 import { useAuth } from '../context/AuthContext'
 import { scrollFieldAboveKeyboard, useKeyboardInset } from '../hooks/useKeyboardInset'
-import { hapticLight, hapticSuccess } from '../native/haptics'
+import { hapticSuccess } from '../native/haptics'
 import { apiErrorMessage, tournamentApi, type Match } from '../services/api'
 import {
   formatDate,
@@ -286,7 +286,6 @@ type NextActions = {
   onEditPending: () => void
   onDisagree: () => void
   confirming: boolean
-  cancelling: boolean
 }
 
 function proposedWinnerLabel(m: Match, myTeamId?: string) {
@@ -677,7 +676,7 @@ function NextMatchCard({
             <button
               type="button"
               className="btn btn-primary btn-block"
-              disabled={actions.confirming || actions.cancelling}
+              disabled={actions.confirming}
               onClick={actions.onConfirm}
             >
               {actions.confirming ? 'Confirming…' : 'Yes, confirm'}
@@ -685,10 +684,10 @@ function NextMatchCard({
             <button
               type="button"
               className="btn btn-ghost btn-block pl-btn-on-dark"
-              disabled={actions.cancelling || actions.confirming}
+              disabled={actions.confirming}
               onClick={actions.onDisagree}
             >
-              {actions.cancelling ? 'Opening…' : 'No, change it'}
+              No, change it
             </button>
           </>
         ) : next.score_submitted_by_me && pending ? (
@@ -697,10 +696,9 @@ function NextMatchCard({
             <button
               type="button"
               className="btn btn-ghost btn-block pl-btn-on-dark"
-              disabled={actions.cancelling}
               onClick={actions.onEditPending}
             >
-              {actions.cancelling ? 'Opening…' : 'Change score'}
+              Change score
             </button>
           </>
         ) : next.can_i_score ? (
@@ -865,6 +863,12 @@ export default function PlayerLivePage() {
         vars.match.team_a_id,
         vars.match.team_b_id,
       )
+      // A score still waiting to be confirmed has to be taken back first. Doing it here,
+      // not when the sheet opens, means tapping Cancel leaves that score as it was.
+      if (vars.match.status === 'AWAITING_CONFIRM') {
+        // If that fails (already confirmed, say) the submit below explains why
+        await tournamentApi.cancelPendingScore(vars.match.id).catch(() => undefined)
+      }
       return (await tournamentApi.playerSubmitScore(vars.match.id, payload)).data
     },
     onMutate: async (vars) => {
@@ -969,38 +973,6 @@ export default function PlayerLivePage() {
     onError: (err) => setActionError(apiErrorMessage(err)),
   })
 
-  const cancelMut = useMutation({
-    mutationFn: async ({
-      matchId,
-      reopen,
-      mode,
-      draft,
-    }: {
-      matchId: string
-      reopen: boolean
-      mode: 'fix' | 'edit'
-      draft?: { winner_id: string; sets: ScoreSets }
-    }) => {
-      const m = (await tournamentApi.cancelPendingScore(matchId)).data
-      return { m, reopen, mode, draft }
-    },
-    onMutate: () => {
-      void hapticLight()
-    },
-    onSuccess: ({ m, reopen, mode, draft }) => {
-      setActionError('')
-      invalidate()
-      if (reopen) {
-        openScoreSheet(m, {
-          mode,
-          winner_id: draft?.winner_id,
-          sets: draft?.sets,
-        })
-      }
-    },
-    onError: (err) => setActionError(apiErrorMessage(err)),
-  })
-
   const partnerInviteMut = useMutation({
     mutationFn: ({ tournamentId, accept }: { tournamentId: string; accept: boolean }) =>
       tournamentApi.respondPartnerInvite(tournamentId, accept),
@@ -1033,18 +1005,6 @@ export default function PlayerLivePage() {
     )
     setScoringMatch(m)
   }
-
-  const pendingDraft = (m: Match) => ({
-    winner_id: m.winner_id || '',
-    sets: {
-      set1_a: m.score?.set1_a ?? 0,
-      set1_b: m.score?.set1_b ?? 0,
-      set2_a: m.score?.set2_a ?? 0,
-      set2_b: m.score?.set2_b ?? 0,
-      set3_a: m.score?.set3_a ?? 0,
-      set3_b: m.score?.set3_b ?? 0,
-    },
-  })
 
   // Must stay above early returns (rules of hooks)
   const bracketMatches = useMemo(() => {
@@ -1357,24 +1317,9 @@ export default function PlayerLivePage() {
   const nextActions: NextActions = {
     onLogScore: () => realNext && openScoreSheet(realNext, { mode: 'log' }),
     onConfirm: () => realNext && confirmMut.mutate(realNext.id),
-    onEditPending: () =>
-      realNext &&
-      cancelMut.mutate({
-        matchId: realNext.id,
-        reopen: true,
-        mode: 'edit',
-        draft: pendingDraft(realNext),
-      }),
-    onDisagree: () =>
-      realNext &&
-      cancelMut.mutate({
-        matchId: realNext.id,
-        reopen: true,
-        mode: 'fix',
-        draft: pendingDraft(realNext),
-      }),
+    onEditPending: () => realNext && openScoreSheet(realNext, { mode: 'edit' }),
+    onDisagree: () => realNext && openScoreSheet(realNext, { mode: 'fix' }),
     confirming: confirmMut.isPending && confirmMut.variables === realNext?.id,
-    cancelling: cancelMut.isPending && cancelMut.variables?.matchId === realNext?.id,
   }
 
   /** Tap own bracket card → score / confirm / edit pending. Organisers score any match. */
@@ -1389,12 +1334,7 @@ export default function PlayerLivePage() {
       return
     }
     if (m.score_submitted_by_me && m.status === 'AWAITING_CONFIRM') {
-      cancelMut.mutate({
-        matchId: m.id,
-        reopen: true,
-        mode: 'edit',
-        draft: pendingDraft(m),
-      })
+      openScoreSheet(m, { mode: 'edit' })
       return
     }
     if (
@@ -1404,12 +1344,7 @@ export default function PlayerLivePage() {
       !m.score_submitted_by_me
     ) {
       // Opponent proposed; open fix flow
-      cancelMut.mutate({
-        matchId: m.id,
-        reopen: true,
-        mode: 'fix',
-        draft: pendingDraft(m),
-      })
+      openScoreSheet(m, { mode: 'fix' })
       return
     }
     openScoreSheet(m, { mode: 'log' })

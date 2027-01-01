@@ -360,7 +360,7 @@ export function SignupPage() {
           {emailFromInvite
             ? 'Your teammate already added you - finish signup with this email to see your team.'
             : next.includes('/join')
-              ? 'Create an account to finish joining with your invite.'
+              ? 'Create an account, then you’re straight back to finish joining.'
               : next.includes('/confirmed') || next.includes('/live')
                 ? 'Create an account to continue to your match.'
                 : next.startsWith('/admin')

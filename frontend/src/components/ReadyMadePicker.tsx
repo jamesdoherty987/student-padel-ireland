@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import { READY_MADE_EVENTS, type ReadyMadeEvent } from '../utils/tournamentFormats'
+import { useServerFeature } from '../hooks/useServerFeature'
+import {
+  getFormatPreset,
+  needsNewServer,
+  READY_MADE_EVENTS,
+  type ReadyMadeEvent,
+} from '../utils/tournamentFormats'
 import './ReadyMadePicker.css'
 
 type Props = {
@@ -11,8 +17,12 @@ type Props = {
 export default function ReadyMadePicker({ selectedId, onPick }: Props) {
   // Once one is picked, show just that one so the form is right there.
   const [browsing, setBrowsing] = useState(false)
+  const allFormats = useServerFeature('social_formats')
+  const events = allFormats
+    ? READY_MADE_EVENTS
+    : READY_MADE_EVENTS.filter((e) => !needsNewServer(getFormatPreset(e.preset).format))
   const picked = READY_MADE_EVENTS.find((e) => e.id === selectedId)
-  const shown = picked && !browsing ? [picked] : READY_MADE_EVENTS
+  const shown = picked && !browsing ? [picked] : events
 
   return (
     <div className="ready-made" role="group" aria-label="Ready-made events">

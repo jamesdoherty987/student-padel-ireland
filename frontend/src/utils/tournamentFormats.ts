@@ -141,6 +141,11 @@ export const FORMAT_PRESETS: FormatPreset[] = [
   },
 ]
 
+/** Formats added after the first release: an older server refuses to create them. */
+export function needsNewServer(format?: string | null) {
+  return isSocialFormat(format) || (format || '').toUpperCase() === 'GROUP_STAGE'
+}
+
 export function isSocialFormat(format?: string | null) {
   const f = (format || '').toUpperCase()
   return f === 'AMERICANO' || f === 'MEXICANO'

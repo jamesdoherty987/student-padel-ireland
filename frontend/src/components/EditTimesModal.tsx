@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useServerFeature } from '../hooks/useServerFeature'
 import { confirmDialog } from './ConfirmDialog'
 import ModalShell from './ModalShell'
 import NumberInput from './NumberInput'
@@ -62,7 +63,9 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
     const n = tournament.lunch_break_minutes || 60
     return n > 0 ? n : 60
   })
-  const [tab, setTab] = useState<'fill' | 'push' | 'lunch'>('fill')
+  const canRepack = useServerFeature('schedule_repack')
+  const [pickedTab, setTab] = useState<'fill' | 'push' | 'lunch'>('fill')
+  const tab = pickedTab === 'fill' && !canRepack ? 'push' : pickedTab
 
   const repackPreview = useQuery({
     queryKey: ['schedule-repack', tournament.id],
@@ -144,7 +147,7 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
       ])
       onDone(
         lunchEnabled
-          ? `Lunch break saved (${lunchStart}, ${lunchMins} mins) — use Fill courts to apply it now`
+          ? `Lunch break saved (${lunchStart}, ${lunchMins} mins)${canRepack ? ' — use Fill courts to apply it now' : ''}`
           : 'Lunch break cleared',
       )
     },
@@ -222,16 +225,18 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
     >
       <div className="edit-times">
         <div className="edit-times-tabs" role="tablist" aria-label="Time tools">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'fill'}
-            className={`edit-times-tab${tab === 'fill' ? ' is-active' : ''}`}
-            onClick={() => setTab('fill')}
-            disabled={busy}
-          >
-            Fill courts
-          </button>
+          {canRepack ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'fill'}
+              className={`edit-times-tab${tab === 'fill' ? ' is-active' : ''}`}
+              onClick={() => setTab('fill')}
+              disabled={busy}
+            >
+              Fill courts
+            </button>
+          ) : null}
           <button
             type="button"
             role="tab"
@@ -412,7 +417,7 @@ export default function EditTimesModal({ tournament, onClose, onDone }: Props) {
           <div className="edit-times-panel">
             <p className="edit-times-note">
               A new draw skips lunch by itself. For a schedule that already exists, save lunch here, then
-              use <strong>Fill courts</strong>.
+              use <strong>{canRepack ? 'Fill courts' : 'Push times'}</strong>.
             </p>
 
             <label className="edit-times-toggle">

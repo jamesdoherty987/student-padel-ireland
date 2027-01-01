@@ -1,7 +1,9 @@
+import { useServerFeature } from '../hooks/useServerFeature'
 import {
   FORMAT_PRESETS,
   getFormatPreset,
   isSocialFormat,
+  needsNewServer,
   presetIdFromForm,
   type FormatPresetId,
 } from '../utils/tournamentFormats'
@@ -15,6 +17,11 @@ type Props = {
 
 export default function FormatPresetPicker({ form, onChange, disabled }: Props) {
   const selected = presetIdFromForm(form.format, form.enable_plate)
+
+  const allFormats = useServerFeature('social_formats')
+  const presets = allFormats
+    ? FORMAT_PRESETS
+    : FORMAT_PRESETS.filter((p) => p.id === selected || !needsNewServer(p.format))
 
   const applyPreset = (id: FormatPresetId) => {
     if (disabled) return
@@ -40,7 +47,7 @@ export default function FormatPresetPicker({ form, onChange, disabled }: Props) 
 
   return (
     <div className="tf-format-presets" role="listbox" aria-label="Tournament format">
-      {FORMAT_PRESETS.map((preset) => {
+      {presets.map((preset) => {
         const active = selected === preset.id
         return (
           <button

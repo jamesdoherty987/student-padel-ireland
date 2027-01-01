@@ -2073,3 +2073,26 @@
 .tour-entry-banner .page-sub {
   color: rgba(255, 255, 255, 0.85);
 }
+
+/* On phones the ready-made events are one swipeable row, so "Find an event" stays in reach */
+@media (max-width: 640px) {
+  .play-ready-made .ready-made {
+    display: flex;
+    margin-inline: -1rem;
+    padding: 2px 1rem 6px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 1rem;
+    scrollbar-width: none;
+  }
+
+  .play-ready-made .ready-made::-webkit-scrollbar {
+    display: none;
+  }
+
+  .play-ready-made .ready-made-card {
+    flex: 0 0 auto;
+    width: min(74vw, 15.5rem);
+    scroll-snap-align: start;
+  }
+}
